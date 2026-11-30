@@ -414,18 +414,60 @@ void tlib_enable_mpu(int32_t enabled)
 {
     if(!!enabled != (cpu->cp15.c1_sys & 1)) {
         cpu->cp15.c1_sys ^= 1;
-        tlb_flush(cpu, 1, false);
+        //  With the MPU disabled every access is allowed (see get_phys_addr), so the TLB entries created with the MPU enabled
+        //  stay valid when disabling it: they don't allow more than that. Only enabling the MPU has to flush the TLB.
+        if(enabled) {
+            tlb_flush(cpu, 1, false);
+        }
     }
 }
 
 EXC_VOID_1(tlib_enable_mpu, int32_t, enabled)
 
-//  The MPU regions are only used to translate addresses when the MPU is enabled (and enabling it flushes the TLB),
-//  so changing a region requires flushing the TLB only when the MPU is enabled.
-static void pmsav7_mpu_region_changed(void)
+//  Larger regions are handled by flushing the whole TLB.
+#define PMSAV7_MAX_PAGES_TO_FLUSH_PER_REGION 64
+
+//  Flushes the TLB entries of all pages whose translation depends on the given region, see get_phys_addr_mpu:
+//  disabled regions and regions smaller than 32 bytes are skipped there; otherwise addresses covered by the region
+//  and the page containing its (possibly unaligned) base address are affected.
+static void pmsav7_flush_region(uint32_t index)
 {
-    if(cpu->cp15.c1_sys & 1) {
+    uint32_t size_and_enable = cpu->cp15.c6_size_and_enable[index];
+    if(!(size_and_enable & MPU_REGION_ENABLED_BIT)) {
+        return;
+    }
+    uint32_t size_field = (size_and_enable & MPU_SIZE_FIELD_MASK) >> 1;
+    if(size_field <= 3) {
+        return;
+    }
+    uint64_t mask = (1ull << (size_field + 1)) - 1;
+    if(mask >= (uint64_t)PMSAV7_MAX_PAGES_TO_FLUSH_PER_REGION * TARGET_PAGE_SIZE) {
         tlb_flush(cpu, 1, false);
+        return;
+    }
+    uint32_t raw_base = cpu->cp15.c6_base_address[index];
+    uint64_t base = raw_base & ~mask;
+    for(uint64_t page = base & TARGET_PAGE_MASK; page <= base + mask; page += TARGET_PAGE_SIZE) {
+        tlb_flush_page(cpu, page, false);
+    }
+    tlb_flush_page(cpu, raw_base & TARGET_PAGE_MASK, false);
+}
+
+//  The MPU regions are only used to translate addresses when the MPU is enabled (and enabling it flushes the TLB),
+//  so the TLB has to be flushed only when the MPU is enabled, and only for pages affected by the region before and after the change.
+static void pmsav7_change_region(uint32_t index, uint32_t base_address, uint32_t size_and_enable, uint32_t subregion_disable,
+                                 uint32_t access_control)
+{
+    bool mpu_enabled = cpu->cp15.c1_sys & 1;
+    if(mpu_enabled) {
+        pmsav7_flush_region(index);
+    }
+    cpu->cp15.c6_base_address[index] = base_address;
+    cpu->cp15.c6_size_and_enable[index] = size_and_enable;
+    cpu->cp15.c6_subregion_disable[index] = subregion_disable;
+    cpu->cp15.c6_access_control[index] = access_control;
+    if(mpu_enabled) {
+        pmsav7_flush_region(index);
     }
 }
 
@@ -452,11 +494,12 @@ void tlib_set_mpu_region_base_address(uint32_t value)
 #if DEBUG
     tlib_printf(LOG_LEVEL_DEBUG, "MPU: Set base address 0x%x, for region %lld", base_address, cpu->cp15.c6_region_number);
 #endif
-    if(cpu->cp15.c6_base_address[cpu->cp15.c6_region_number] == base_address) {
+    uint32_t index = cpu->cp15.c6_region_number;
+    if(cpu->cp15.c6_base_address[index] == base_address) {
         return;
     }
-    cpu->cp15.c6_base_address[cpu->cp15.c6_region_number] = base_address;
-    pmsav7_mpu_region_changed();
+    pmsav7_change_region(index, base_address, cpu->cp15.c6_size_and_enable[index], cpu->cp15.c6_subregion_disable[index],
+                         cpu->cp15.c6_access_control[index]);
 }
 
 EXC_VOID_1(tlib_set_mpu_region_base_address, uint32_t, value)
@@ -477,10 +520,7 @@ void tlib_set_mpu_region_size_and_enable(uint32_t value)
        cpu->cp15.c6_access_control[index] == access_control) {
         return;
     }
-    cpu->cp15.c6_size_and_enable[index] = size_and_enable;
-    cpu->cp15.c6_subregion_disable[index] = subregion_disable;
-    cpu->cp15.c6_access_control[index] = access_control;
-    pmsav7_mpu_region_changed();
+    pmsav7_change_region(index, cpu->cp15.c6_base_address[index], size_and_enable, subregion_disable, access_control);
 }
 
 EXC_VOID_1(tlib_set_mpu_region_size_and_enable, uint32_t, value)
