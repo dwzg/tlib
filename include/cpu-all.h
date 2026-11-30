@@ -613,6 +613,7 @@ void cpu_breakpoint_remove_all(CPUState *env, int mask);
 int cpu_init(const char *cpu_model);
 void cpu_reset(CPUState *s);
 int cpu_exec(CPUState *env);
+int cpu_exec_idle_exception(CPUState *env);
 
 void cpu_resume_after_reset_or_init(CPUState *env);
 

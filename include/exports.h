@@ -27,6 +27,7 @@ void tlib_set_return_request(void);
 void tlib_set_paused(void);
 void tlib_clear_paused(void);
 int32_t tlib_is_wfi(void);
+int32_t tlib_is_idle(void);
 
 uint32_t tlib_get_page_size(void);
 void tlib_map_range(uint64_t start_addr, uint64_t length);
