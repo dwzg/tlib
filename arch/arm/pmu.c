@@ -668,9 +668,12 @@ void HELPER(pmu_count_instructions_cycles)(uint32_t icount)
 
     bool will_overflow = false;
     const uint64_t new_cycles_count = instructions_to_cycles(env, icount + env->pmu.cycles_remainder);
+    //  This is called for every executed block, so avoid the divisions in the common case of counting every cycle
+    const uint32_t divisor = env->pmu.cycles_divisor;
+    const uint64_t new_cycles = likely(divisor == 1) ? new_cycles_count : new_cycles_count / divisor;
+    const uint32_t new_cycles_remainder = likely(divisor == 1) ? 0 : new_cycles_count % divisor;
 
-    if(((new_cycles_count / env->pmu.cycles_divisor) > env->pmu.cycles_overflow_nearest_limit) ||
-       (icount > env->pmu.insns_overflow_nearest_limit)) {
+    if((new_cycles > env->pmu.cycles_overflow_nearest_limit) || (icount > env->pmu.insns_overflow_nearest_limit)) {
         will_overflow = true;
     }
 
@@ -683,7 +686,7 @@ void HELPER(pmu_count_instructions_cycles)(uint32_t icount)
         helper_pmu_update_event_counters(env, PMU_EVENT_CYCLES, icount);
     } else {
         env->pmu.insns_overflow_nearest_limit -= icount;
-        env->pmu.cycles_overflow_nearest_limit -= new_cycles_count / env->pmu.cycles_divisor;
-        env->pmu.cycles_remainder = new_cycles_count % env->pmu.cycles_divisor;
+        env->pmu.cycles_overflow_nearest_limit -= new_cycles;
+        env->pmu.cycles_remainder = new_cycles_remainder;
     }
 }
