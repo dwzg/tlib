@@ -67,14 +67,85 @@ __attribute__((weak)) void gen_block_header_arch_action(TranslationBlock *tb)
     //  It will be overriden by arch-specific actions
 }
 
+//  Inline version of the common case of helper_prepare_block_for_execution: no exception or exit request is pending,
+//  the block is not dirty and fits in the instructions left. Then the helper only sets the current TB, synchronizes the
+//  instructions count and returns `tb_restart_request`, which is done here without calling it. Otherwise the helper is called;
+//  the generated code doesn't change any state before that, except setting the current TB, which the helper does as well.
+//  `flag` receives the value the helper would return.
+static inline void gen_prepare_block_for_execution(TranslationBlock *tb, TCGv_i32 flag)
+{
+    int slow_path_label = gen_new_label();
+    int done_label = gen_new_label();
+
+    TCGv_ptr tb_pointer = tcg_const_ptr((tcg_target_long)tb);
+    tcg_gen_st_ptr(tb_pointer, cpu_env, offsetof(CPUState, current_tb));
+
+    TCGv_i32 slow = tcg_temp_new_i32();
+    TCGv_i32 tmp = tcg_temp_new_i32();
+    TCGv_i32 left = tcg_temp_new_i32();
+
+    tcg_gen_ld_i32(tmp, cpu_env, offsetof(CPUState, exception_index));
+    tcg_gen_setcondi_i32(TCG_COND_GE, slow, tmp, 0);
+    tcg_gen_ld_i32(tmp, cpu_env, offsetof(CPUState, exit_request));
+    tcg_gen_setcondi_i32(TCG_COND_NE, tmp, tmp, 0);
+    tcg_gen_or_i32(slow, slow, tmp);
+    tcg_gen_ld8u_i32(tmp, tb_pointer, offsetof(TranslationBlock, dirty_flag));
+    tcg_gen_setcondi_i32(TCG_COND_NE, tmp, tmp, 0);
+    tcg_gen_or_i32(slow, slow, tmp);
+
+    //  left = limit - (value + declaration), in 32 bits as in the helper
+    tcg_gen_ld_i32(left, cpu_env, offsetof(CPUState, instructions_count_value));
+    tcg_gen_ld_i32(tmp, cpu_env, offsetof(CPUState, instructions_count_declaration));
+    tcg_gen_add_i32(left, left, tmp);
+    tcg_gen_ld_i32(tmp, cpu_env, offsetof(CPUState, instructions_count_limit));
+    tcg_gen_sub_i32(left, tmp, left);
+    tcg_gen_setcondi_i32(TCG_COND_EQ, tmp, left, 0);
+    tcg_gen_or_i32(slow, slow, tmp);
+    tcg_gen_ld_i32(tmp, tb_pointer, offsetof(TranslationBlock, icount));
+    tcg_gen_setcond_i32(TCG_COND_GTU, tmp, tmp, left);
+    tcg_gen_or_i32(slow, slow, tmp);
+
+    tcg_temp_free_i32(left);
+    tcg_temp_free_ptr(tb_pointer);
+    tcg_gen_brcondi_i32(TCG_COND_NE, slow, 0, slow_path_label);
+    tcg_temp_free_i32(slow);
+
+    //  Fast path: cpu_sync_instructions_count
+    TCGv_i32 declaration = tcg_temp_new_i32();
+    TCGv_i64 declaration64 = tcg_temp_new_i64();
+    TCGv_i64 total = tcg_temp_new_i64();
+    tcg_gen_ld_i32(declaration, cpu_env, offsetof(CPUState, instructions_count_declaration));
+    tcg_gen_ld_i32(tmp, cpu_env, offsetof(CPUState, instructions_count_value));
+    tcg_gen_add_i32(tmp, tmp, declaration);
+    tcg_gen_st_i32(tmp, cpu_env, offsetof(CPUState, instructions_count_value));
+    tcg_gen_extu_i32_i64(declaration64, declaration);
+    tcg_gen_ld_i64(total, cpu_env, offsetof(CPUState, instructions_count_total_value));
+    tcg_gen_add_i64(total, total, declaration64);
+    tcg_gen_st_i64(total, cpu_env, offsetof(CPUState, instructions_count_total_value));
+    tcg_gen_movi_i32(declaration, 0);
+    tcg_gen_st_i32(declaration, cpu_env, offsetof(CPUState, instructions_count_declaration));
+    tcg_temp_free_i64(total);
+    tcg_temp_free_i64(declaration64);
+    tcg_temp_free_i32(declaration);
+
+    tcg_gen_ld_i32(flag, cpu_env, offsetof(CPUState, tb_restart_request));
+    tcg_temp_free_i32(tmp);
+    tcg_gen_br(done_label);
+
+    gen_set_label(slow_path_label);
+    tb_pointer = tcg_const_ptr((tcg_target_long)tb);
+    gen_helper_prepare_block_for_execution(flag, tb_pointer);
+    tcg_temp_free_ptr(tb_pointer);
+
+    gen_set_label(done_label);
+}
+
 static inline void gen_block_header(TranslationBlock *tb)
 {
     TCGv_i32 flag;
     exit_no_hook_label = gen_new_label();
-    TCGv_ptr tb_pointer = tcg_const_ptr((tcg_target_long)tb);
     flag = tcg_temp_local_new_i32();
-    gen_helper_prepare_block_for_execution(flag, tb_pointer);
-    tcg_temp_free_ptr(tb_pointer);
+    gen_prepare_block_for_execution(tb, flag);
     tcg_gen_brcondi_i32(TCG_COND_NE, flag, 0, exit_no_hook_label);
     tcg_temp_free_i32(flag);
 
