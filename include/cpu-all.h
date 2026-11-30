@@ -659,6 +659,10 @@ uint32_t *get_reg_pointer_32(int reg);
 
 static inline uint64_t instructions_to_cycles(CPUState *env, uint64_t instructions)
 {
+    if(likely(env->millicycles_per_instruction == 1000)) {
+        //  Same result as below (for less than 2^53 instructions), without converting to and from floating point
+        return instructions;
+    }
     double cycles_per_instruction = env->millicycles_per_instruction / 1000.0;
     return (uint64_t)(instructions * cycles_per_instruction);
 }
