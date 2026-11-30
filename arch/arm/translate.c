@@ -16699,11 +16699,15 @@ int process_interrupt(int interrupt_request, CPUState *env)
 #if !defined(TARGET_PROTO_ARM_M)
 void gen_block_header_arch_action(TranslationBlock *tb)
 {
-    //  Let's save a costly function call by branching forward if the lib has the header trampoline disabled at runtime
+    //  Let's save a costly function call by branching forward if the lib has the header trampoline disabled at runtime.
+    //  The helper does nothing unless the counters and any overflow interrupt are enabled (the counters are calculated lazily otherwise).
     int pmu_counters_disabled_label = gen_new_label();
-    TCGv_i32 tmp32 = tcg_temp_new_i64();
-    tcg_gen_ld_i32(tmp32, cpu_env, offsetof(CPUState, pmu.counters_enabled));
-    tcg_gen_brcondi_i32(TCG_COND_EQ, tmp32, false, pmu_counters_disabled_label);
+    TCGv_i32 tmp32 = tcg_temp_new_i32();
+    //  `counters_enabled` is a bool, so load a single byte: a wider load would include the following fields
+    tcg_gen_ld8u_i32(tmp32, cpu_env, offsetof(CPUState, pmu.counters_enabled));
+    tcg_gen_brcondi_i32(TCG_COND_EQ, tmp32, 0, pmu_counters_disabled_label);
+    tcg_gen_ld_i32(tmp32, cpu_env, offsetof(CPUState, pmu.is_any_overflow_interrupt_enabled));
+    tcg_gen_brcondi_i32(TCG_COND_EQ, tmp32, 0, pmu_counters_disabled_label);
     tcg_temp_free_i32(tmp32);
 
     TCGv_i64 icount = tcg_temp_new_i64();
