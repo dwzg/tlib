@@ -388,14 +388,23 @@ void tlib_set_privdefena(int32_t enabled)
 
 EXC_VOID_1(tlib_set_privdefena, int32_t, enabled)
 
+//  The MPU regions are only used to translate addresses when the MPU is enabled (and enabling it flushes the TLB),
+//  so changing a region requires flushing the TLB only when the MPU is enabled.
+static void pmsav7_mpu_region_changed(void)
+{
+    if(MPU_ENABLED(cpu->cp15.c1_sys)) {
+        tlb_flush(cpu, 1, false);
+    }
+}
+
 void tlib_set_mpu_region_number(uint32_t value)
 {
     if(value >= cpu->number_of_mpu_regions) {
         tlib_abortf("MPU: Trying to use non-existent MPU region. Number of regions: %d, faulting region number: %d",
                     cpu->number_of_mpu_regions, value);
     }
+    //  Selecting a region does not change the memory map, so there is no need to flush the TLB.
     cpu->cp15.c6_region_number = value;
-    tlb_flush(cpu, 1, false);
 }
 
 EXC_VOID_1(tlib_set_mpu_region_number, uint32_t, value)
@@ -407,11 +416,15 @@ void tlib_set_mpu_region_base_address(uint32_t value)
         /* If VALID (0x10) bit is set, we change the region number to zero-extended value of youngest 4 bits */
         tlib_set_mpu_region_number(value & 0xF);
     }
-    cpu->cp15.c6_base_address[cpu->cp15.c6_region_number] = value & 0xFFFFFFE0;
+    uint32_t base_address = value & 0xFFFFFFE0;
 #if DEBUG
-    tlib_printf(LOG_LEVEL_DEBUG, "MPU: Set base address 0x%x, for region %lld", value & 0xFFFFFFE0, cpu->cp15.c6_region_number);
+    tlib_printf(LOG_LEVEL_DEBUG, "MPU: Set base address 0x%x, for region %lld", base_address, cpu->cp15.c6_region_number);
 #endif
-    tlb_flush(cpu, 1, false);
+    if(cpu->cp15.c6_base_address[cpu->cp15.c6_region_number] == base_address) {
+        return;
+    }
+    cpu->cp15.c6_base_address[cpu->cp15.c6_region_number] = base_address;
+    pmsav7_mpu_region_changed();
 }
 
 EXC_VOID_1(tlib_set_mpu_region_base_address, uint32_t, value)
@@ -420,15 +433,22 @@ EXC_VOID_1(tlib_set_mpu_region_base_address, uint32_t, value)
 void tlib_set_mpu_region_size_and_enable(uint32_t value)
 {
     uint32_t index = cpu->cp15.c6_region_number;
-    cpu->cp15.c6_size_and_enable[index] = value & MPU_SIZE_AND_ENABLE_FIELD_MASK;
-    cpu->cp15.c6_subregion_disable[index] = (value & MPU_SUBREGION_DISABLE_FIELD_MASK) >> MPU_SUBREGION_DISABLE_FIELD_OFFSET;
-    cpu->cp15.c6_access_control[index] = value >> 16;
+    uint32_t size_and_enable = value & MPU_SIZE_AND_ENABLE_FIELD_MASK;
+    uint32_t subregion_disable = (value & MPU_SUBREGION_DISABLE_FIELD_MASK) >> MPU_SUBREGION_DISABLE_FIELD_OFFSET;
+    uint32_t access_control = value >> 16;
 #if DEBUG
     tlib_printf(LOG_LEVEL_DEBUG, "MPU: Set access control 0x%x, permissions 0x%x, size 0x%x, enable 0x%x, for region %lld",
                 value >> 16, ((value >> 16) & MPU_PERMISSION_FIELD_MASK) >> 8, (value & MPU_SIZE_FIELD_MASK) >> 1,
                 value & MPU_REGION_ENABLED_BIT, index);
 #endif
-    tlb_flush(cpu, 1, false);
+    if(cpu->cp15.c6_size_and_enable[index] == size_and_enable && cpu->cp15.c6_subregion_disable[index] == subregion_disable &&
+       cpu->cp15.c6_access_control[index] == access_control) {
+        return;
+    }
+    cpu->cp15.c6_size_and_enable[index] = size_and_enable;
+    cpu->cp15.c6_subregion_disable[index] = subregion_disable;
+    cpu->cp15.c6_access_control[index] = access_control;
+    pmsav7_mpu_region_changed();
 }
 
 EXC_VOID_1(tlib_set_mpu_region_size_and_enable, uint32_t, value)
@@ -842,15 +862,22 @@ static void guard_pmsav8(bool is_write)
     if(!arm_feature(env, ARM_FEATURE_V8)) {
         tlib_abort("This feature is only supported on ARM v8-M architecture");
     }
-    if(is_write) {
-        tlb_flush(cpu, 1, false);
+}
+
+//  Writes that change the MPU configuration have to flush the TLB, other writes (e.g., of the same value) don't.
+static void pmsav8_set_register(uint32_t *reg, uint32_t value)
+{
+    if(*reg == value) {
+        return;
     }
+    *reg = value;
+    tlb_flush(cpu, 1, false);
 }
 
 void tlib_set_pmsav8_ctrl(uint32_t value, bool secure)
 {
     guard_pmsav8(true);
-    cpu->pmsav8[secure].ctrl = value;
+    pmsav8_set_register(&cpu->pmsav8[secure].ctrl, value);
 }
 EXC_VOID_2(tlib_set_pmsav8_ctrl, uint32_t, value, bool, secure)
 
@@ -861,6 +888,7 @@ void tlib_set_pmsav8_rnr(uint32_t value, bool secure)
         tlib_printf(LOG_LEVEL_ERROR, "Requested RNR value is greater than the maximum MPU regions");
         return;
     }
+    //  Selecting a region does not change the memory map, so there is no need to flush the TLB.
     cpu->pmsav8[secure].rnr = value;
 }
 EXC_VOID_2(tlib_set_pmsav8_rnr, uint32_t, value, bool, secure)
@@ -872,7 +900,7 @@ void tlib_set_pmsav8_rbar(uint32_t value, uint32_t region_offset, bool secure)
     if(region_offset > 0) {
         index = (index << 2) + region_offset;
     }
-    cpu->pmsav8[secure].rbar[index] = value;
+    pmsav8_set_register(&cpu->pmsav8[secure].rbar[index], value);
 }
 EXC_VOID_3(tlib_set_pmsav8_rbar, uint32_t, value, uint32_t, region_offset, bool, secure)
 
@@ -896,7 +924,7 @@ void tlib_set_pmsav8_rlar(uint32_t value, uint32_t region_offset, bool secure)
                         index);
         }
     }
-    cpu->pmsav8[secure].rlar[index] = value;
+    pmsav8_set_register(&cpu->pmsav8[secure].rlar[index], value);
 }
 EXC_VOID_3(tlib_set_pmsav8_rlar, uint32_t, value, uint32_t, region_offset, bool, secure)
 
@@ -907,7 +935,7 @@ void tlib_set_pmsav8_mair(uint32_t index, uint32_t value, bool secure)
         tlib_printf(LOG_LEVEL_ERROR, "Only indexes {0,1} are supported by MAIR registers");
         return;
     }
-    cpu->pmsav8[secure].mair[index] = value;
+    pmsav8_set_register(&cpu->pmsav8[secure].mair[index], value);
 }
 EXC_VOID_3(tlib_set_pmsav8_mair, uint32_t, index, uint32_t, value, bool, secure)
 
