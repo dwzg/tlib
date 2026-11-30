@@ -289,13 +289,11 @@ void cpu_exec_epilogue(CPUState *env);
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wclobbered"
 #endif
-int cpu_exec(CPUState *env)
+//  Returns the exception `cpu_exec` returns with at once, without executing anything, when the CPU
+//  has nothing to execute until an event arrives (EXCP_LOCKUP or EXCP_WFI), or 0 if the CPU has work.
+//  Note that `cpu_has_work` makes the CPU leave the waiting state if an event is pending.
+int cpu_exec_idle_exception(CPUState *env)
 {
-    int ret, interrupt_request;
-    TranslationBlock *tb;
-    uint8_t *tc_ptr;
-    uintptr_t next_tb;
-
 #ifdef TARGET_PROTO_ARM_M
     if(env->v7m.locked_up &&
        (!(env->interrupt_request & CPU_INTERRUPT_HARD) || tlib_nvic_find_pending_irq() != ARMV7M_EXCP_NMI)) {
@@ -305,7 +303,22 @@ int cpu_exec(CPUState *env)
     }
 #endif
 
-    if(!cpu_has_work(env)) {
+    return cpu_has_work(env) ? 0 : EXCP_WFI;
+}
+
+int cpu_exec(CPUState *env)
+{
+    int ret, interrupt_request;
+    TranslationBlock *tb;
+    uint8_t *tc_ptr;
+    uintptr_t next_tb;
+
+    int idle_exception = cpu_exec_idle_exception(env);
+    if(idle_exception == EXCP_LOCKUP) {
+        return EXCP_LOCKUP;
+    }
+
+    if(idle_exception == EXCP_WFI) {
         if(unlikely(env->cpu_wfi_state_change_hook_present)) {
             on_cpu_no_work(env);
         }

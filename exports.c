@@ -420,6 +420,15 @@ int32_t tlib_is_wfi()
 
 EXC_INT_0(int32_t, tlib_is_wfi)
 
+//  Returns non-zero if `tlib_execute` called now would return at once without executing anything,
+//  because the CPU waits for an interrupt or another event.
+int32_t tlib_is_idle()
+{
+    return cpu_exec_idle_exception(cpu) != 0;
+}
+
+EXC_INT_0(int32_t, tlib_is_idle)
+
 uint32_t tlib_get_page_size()
 {
     return TARGET_PAGE_SIZE;
