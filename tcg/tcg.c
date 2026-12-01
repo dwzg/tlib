@@ -319,6 +319,11 @@ void tcg_context_use_tlb(int value)
     tcg->ctx->use_tlb = !!value;
 }
 
+void tcg_context_stores_cancel_reservations(int value)
+{
+    tcg->ctx->stores_cancel_reservations = !!value;
+}
+
 void tcg_dispose()
 {
     TCG_free(tcg_op_defs[0].args_ct);

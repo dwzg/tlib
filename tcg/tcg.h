@@ -556,6 +556,8 @@ struct TCGContext {
     int helpers_sorted;
     /* sets whether we should use the tlb in accesses */
     uint8_t use_tlb;
+    /* sets whether stores have to call the helper when there are multiple cpus, as it cancels the reservations they hold */
+    uint8_t stores_cancel_reservations;
     uint32_t *number_of_registered_cpus;
 };
 
@@ -616,6 +618,7 @@ static inline bool tcg_context_are_multiple_cpus_registered()
 void tcg_context_attach_number_of_registered_cpus(uint32_t *pointer);
 void tcg_context_init();
 void tcg_context_use_tlb(int value);
+void tcg_context_stores_cancel_reservations(int value);
 void tcg_dispose();
 void tcg_prologue_init();
 void tcg_func_start(TCGContext *s);
