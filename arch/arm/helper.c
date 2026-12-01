@@ -3701,6 +3701,14 @@ int cpu_handle_mmu_fault(CPUState *env, target_ulong address, int access_type, i
     int ret;
 
     MMUMode mode = mmu_index_to_mode(mmu_idx);
+#ifndef TARGET_PROTO_ARM_M
+    if(unlikely(mode.domains_set != env->cp15.c3_tlb_set)) {
+        //  The TLB set that isn't in use holds the entries for another value of the domain access control register
+        //  (see set_c3), so nothing may be added to it. Guest code only uses the set in use; this is virt_to_phys
+        //  trying all MMU modes, which will find the same mapping in the mode of the set in use.
+        return TRANSLATE_FAIL;
+    }
+#endif
     ret = get_phys_addr(env, address, mode.secure, access_type, mode.user, &phys_addr, &prot, &page_size, no_page_fault);
 
     if(ret == TRANSLATE_SUCCESS) {
