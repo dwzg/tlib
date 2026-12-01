@@ -162,10 +162,35 @@ WRITE_FUNCTION(64, invalidate_on_asid, tlb_flush(env, value == 0, true));
 /* ??? This is like case 1, but ignores ASID.  */
 WRITE_FUNCTION(64, invalidate_single_on_mva, tlb_flush(env, 1, true));
 
+/* The domains are not tracked in the TLB: an entry holds the access rights the domain of the page had when the
+ * entry was created. Operating systems that use domains to keep the kernel from accessing user memory by accident
+ * (Linux: CONFIG_CPU_SW_DOMAIN_PAN) switch between two values of this register on every entry to and exit from the
+ * kernel and around every access to user memory, so flushing the TLB on each write is expensive.
+ * There are two sets of TLB entries (MMU modes) instead, each holding the entries for one value of the register:
+ * the set in use for the current value, the other one for `c3_other`. Writing that value back switches the sets;
+ * any other value takes over the set that is not in use, after flushing it. All other flushes cover both sets.
+ * The set is part of the MMU index and thus of the flags of the translation blocks, and a block ends after a
+ * write to this register. */
 static inline void set_c3(CPUState *env, uint64_t val)
 {
-    env->cp15.c3 = val;
-    tlb_flush(env, 1, true); /* Flush TLB as domain not tracked in TLB */
+    uint32_t value = (uint32_t)val;
+    if(env->cp15.c3 == value) {
+        return;
+    }
+
+    if(env->cp15.c3_other != value) {
+        bool other_set = !env->cp15.c3_tlb_set;
+        for(int index = 0; index < NB_MMU_MODES; index++) {
+            if(mmu_index_to_mode(index).domains_set == other_set) {
+                memset(env->tlb_table[index], 0xFF, sizeof(env->tlb_table[index]));
+            }
+        }
+        /* The blocks in the jump cache were looked up with the rights of the entries flushed above */
+        memset(env->tb_jmp_cache, 0, TB_JMP_CACHE_SIZE * sizeof(void *));
+    }
+    env->cp15.c3_other = env->cp15.c3;
+    env->cp15.c3_tlb_set = !env->cp15.c3_tlb_set;
+    env->cp15.c3 = value;
 }
 RW_FUNCTIONS(64, c3, env->cp15.c3, set_c3(env, value))
 

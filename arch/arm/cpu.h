@@ -169,6 +169,7 @@ typedef struct DisasContext {
     int thumb;
     /* Non-Secure mode, if TrustZone is available */
     bool ns;
+    bool domains_set;
     TTable *cp_regs;
     int user;
     int vfp_enabled;
@@ -188,7 +189,12 @@ typedef struct DisasContext {
 /* ARM-specific interrupt pending bits.  */
 #define CPU_INTERRUPT_FIQ CPU_INTERRUPT_TGT_EXT_1
 
+#ifdef TARGET_PROTO_ARM_M
 #define NB_MMU_MODES 4
+#else
+//  User/privileged, secure/non-secure, and two sets for two values of the domain access control register
+#define NB_MMU_MODES 8
+#endif
 
 /* We currently assume float and double are IEEE single and double
    precision respectively.
@@ -280,6 +286,8 @@ typedef struct CPUState {
         uint64_t c2_base0_ea;    /* LPAE MMU translation table base 0 */
         uint32_t c3;             /* MMU domain access control register
                                     MPU write buffer control.  */
+        uint32_t c3_other;       /* The value of c3 the entries of the TLB set that isn't in use belong to */
+        uint32_t c3_tlb_set;     /* The TLB set in use, see set_c3 */
         uint32_t c5_insn;        /* Fault status registers.  */
         uint32_t c5_data;
         uint32_t c6_insn; /* Fault address registers.  */
@@ -961,9 +969,11 @@ typedef union {
     struct {
         bool user : 1;
         bool secure : 1;
+        /* Which of the two TLB sets for values of the domain access control register is used, see set_c3 */
+        bool domains_set : 1;
         /* This field ensures that index is always initialized.
          * Size of individual bits plus this field has to be equal to the size of the index */
-        int : 30;
+        int : 29;
     };
     int32_t index;
 } MMUMode;
@@ -973,6 +983,7 @@ static inline MMUMode context_to_mmu_mode(DisasContext *s)
     MMUMode mode = {
         .user = s->user,
         .secure = !s->ns,
+        .domains_set = s->domains_set,
     };
     return mode;
 }
@@ -988,6 +999,9 @@ static inline int cpu_mmu_index(CPUState *env)
     MMUMode mode = {
         .user = in_user_mode(env),
         .secure = env->secure,
+#ifndef TARGET_PROTO_ARM_M
+        .domains_set = env->cp15.c3_tlb_set,
+#endif
     };
     return mode.index;
 }
@@ -1025,6 +1039,9 @@ enum mpu_result {
 #define ARM_TBFLAG_CONDEXEC_MASK   (0xff << ARM_TBFLAG_CONDEXEC_SHIFT)
 #define ARM_TBFLAG_NS_SHIFT        16
 #define ARM_TBFLAG_NS_MASK         (1 << ARM_TBFLAG_NS_SHIFT)
+/* The MMU index is a constant in the generated code, so a block belongs to one of the two TLB sets of set_c3 */
+#define ARM_TBFLAG_DACR_SET_SHIFT 17
+#define ARM_TBFLAG_DACR_SET_MASK  (1 << ARM_TBFLAG_DACR_SET_SHIFT)
 /* Bits 31..17 are currently unused. */
 
 /* some convenience accessor macros */
@@ -1035,6 +1052,7 @@ enum mpu_result {
 #define ARM_TBFLAG_VFPEN(F)     (((F) & ARM_TBFLAG_VFPEN_MASK) >> ARM_TBFLAG_VFPEN_SHIFT)
 #define ARM_TBFLAG_CONDEXEC(F)  (((F) & ARM_TBFLAG_CONDEXEC_MASK) >> ARM_TBFLAG_CONDEXEC_SHIFT)
 #define ARM_TBFLAG_NS(F)        (((F) & ARM_TBFLAG_NS_MASK) >> ARM_TBFLAG_NS_SHIFT)
+#define ARM_TBFLAG_DACR_SET(F)  (((F) & ARM_TBFLAG_DACR_SET_MASK) >> ARM_TBFLAG_DACR_SET_SHIFT)
 
 static inline void cpu_get_tb_cpu_state(CPUState *env, target_ulong *pc, target_ulong *cs_base, int *flags)
 {
@@ -1046,6 +1064,7 @@ static inline void cpu_get_tb_cpu_state(CPUState *env, target_ulong *pc, target_
 
 #ifndef TARGET_PROTO_ARM_M
     *flags |= (env->vfp.vec_len << ARM_TBFLAG_VECLEN_SHIFT);
+    *flags |= (env->cp15.c3_tlb_set << ARM_TBFLAG_DACR_SET_SHIFT);
 #else
     *flags |= (env->v7m.ltpsize << ARM_TBFLAG_LTPSIZE_SHIFT);
 #endif
