@@ -235,7 +235,7 @@ static int get_physical_address(CPUState *env, target_phys_addr_t *physical, int
     /* NOTE: the env->pc value visible here will not be
      * correct, but the value visible to the exception handler
      * (riscv_cpu_do_interrupt) is correct */
-    int mode = mmu_idx;
+    int mode = riscv_mmu_index_to_privilege(mmu_idx);
 
     if(mode == PRV_M && access_type != ACCESS_INST_FETCH) {
         if(get_field(env->mstatus, MSTATUS_MPRV)) {

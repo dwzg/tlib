@@ -427,8 +427,10 @@ inline void csr_write_helper(CPUState *env, target_ulong val_to_write, target_ul
                 target_ulong changed = val_to_write ^ mstatus;
                 //  MPP is the privilege level of the data accesses of machine mode while MPRV is set.
                 //  Without MPRV it doesn't take part in the translation of addresses, e.g. when xRET changes it.
-                bool mpp_in_use = (mstatus & MSTATUS_MPRV) != 0;
-                if((changed & (MSTATUS_MXR | MSTATUS_MPRV | MSTATUS_SUM)) || (mpp_in_use && (changed & MSTATUS_MPP))) {
+                //  The same goes for SUM: supervisor mode has a TLB for each state of the bit (see `cpu_mmu_index`),
+                //  only the accesses machine mode makes with the privilege of supervisor mode share one.
+                bool mprv = (mstatus & MSTATUS_MPRV) != 0;
+                if((changed & (MSTATUS_MXR | MSTATUS_MPRV)) || (mprv && (changed & (MSTATUS_MPP | MSTATUS_SUM)))) {
                     tlb_flush(env, 1, true);
                 }
             }
