@@ -921,6 +921,72 @@ static inline void tcg_out_mul_imm(TCGContext *s, int bits, int reg_dest, int re
     tcg_out_mul_reg(s, bits, reg_dest, reg_in, TCG_TMP_REG);
 }
 
+//  Encodes an immediate for AND, ORR and EOR: a `bits` wide value that consists of a repeated pattern of 2, 4, 8, 16,
+//  32 or 64 bits, each a rotated run of ones. On success the N:immr:imms fields are returned in `encoding`.
+static inline bool tcg_encode_logical_imm(uint64_t imm, int bits, uint32_t *encoding)
+{
+    if(bits == 32) {
+        //  A 32-bit pattern is a 64-bit one with both halves equal
+        imm = (uint32_t)imm;
+        imm |= imm << 32;
+    }
+    if(imm == 0 || imm == UINT64_MAX) {
+        return false;
+    }
+
+    //  Find the size of the repeated element
+    int size = 64;
+    while(size > 2) {
+        int half = size / 2;
+        uint64_t mask = (1ULL << half) - 1;
+        if((imm & mask) != ((imm >> half) & mask)) {
+            break;
+        }
+        size = half;
+    }
+    uint64_t mask = UINT64_MAX >> (64 - size);
+    uint64_t element = imm & mask;
+
+    //  Rotate the element right until it has the form 0..01..1, which is the case when the bit below a run of ones is
+    //  bit 0 and the bit above the highest bit is a zero
+    int rotation = 0;
+    if(element & 1) {
+        //  The run of ones wraps around or starts at bit 0: rotate by the number of ones at the top
+        while(rotation < size && ((element >> (size - 1 - rotation)) & 1)) {
+            rotation++;
+        }
+        rotation = (size - rotation) & (size - 1);
+    } else {
+        rotation = ctz64(element);
+    }
+    uint64_t rotated = rotation == 0 ? element : ((element >> rotation) | (element << (size - rotation))) & mask;
+    //  Now it must be a run of ones that starts at bit 0
+    if((rotated & (rotated + 1)) != 0) {
+        return false;
+    }
+    int ones = ctz64(~rotated);
+
+    //  immr is the rotation to the right that turns the run of ones into the element
+    uint32_t immr = (size - rotation) & (size - 1);
+    //  imms holds the length of the run minus one in the lower bits and the element size in the upper ones
+    uint32_t imms = ((~(uint32_t)(size - 1) << 1) | (ones - 1)) & 0x3f;
+    uint32_t n = size == 64;
+    *encoding = (n << 12) | (immr << 6) | imms;
+    return true;
+}
+
+//  Emits AND, ORR or EOR (selected by the opcode of the 32-bit form) with an immediate.
+//  Returns false without emitting anything if the immediate can't be encoded.
+static inline bool tcg_out_logical_imm(TCGContext *s, int bits, uint32_t opcode, int reg_dest, int reg_in, tcg_target_long imm)
+{
+    uint32_t encoding;
+    if((bits != 32 && bits != 64) || !tcg_encode_logical_imm(imm, bits, &encoding)) {
+        return false;
+    }
+    tcg_out32(s, opcode | (bits == 64 ? 0x80000000 : 0) | (encoding << 10) | (reg_in << 5) | (reg_dest << 0));
+    return true;
+}
+
 static inline void tcg_out_and_reg(TCGContext *s, int bits, int reg_dest, int reg1, int reg2)
 {
     switch(bits) {
@@ -937,16 +1003,10 @@ static inline void tcg_out_and_reg(TCGContext *s, int bits, int reg_dest, int re
 
 static inline void tcg_out_and_imm(TCGContext *s, int bits, int reg_dest, int reg_in, tcg_target_long imm)
 {
-    switch(bits) {
-        case 32:
-            tcg_out_movi32(s, TCG_TMP_REG, imm);
-            break;
-        case 64:
-            tcg_out_movi64(s, TCG_TMP_REG, imm);
-            break;
-        default:
-            tcg_abortf("and_imm for %i bits not implemented", bits);
+    if(tcg_out_logical_imm(s, bits, 0x12000000, reg_dest, reg_in, imm)) {
+        return;
     }
+    tcg_out_movi_bits(s, bits, TCG_TMP_REG, imm);
     tcg_out_and_reg(s, bits, reg_dest, reg_in, TCG_TMP_REG);
 }
 
@@ -966,16 +1026,10 @@ static inline void tcg_out_or_reg(TCGContext *s, int bits, int reg_dest, int reg
 
 static inline void tcg_out_or_imm(TCGContext *s, int bits, int reg_dest, int reg_in, tcg_target_long imm)
 {
-    switch(bits) {
-        case 32:
-            tcg_out_movi32(s, TCG_TMP_REG, imm);
-            break;
-        case 64:
-            tcg_out_movi64(s, TCG_TMP_REG, imm);
-            break;
-        default:
-            tcg_abortf("or_imm for %i bits not implemented", bits);
+    if(tcg_out_logical_imm(s, bits, 0x32000000, reg_dest, reg_in, imm)) {
+        return;
     }
+    tcg_out_movi_bits(s, bits, TCG_TMP_REG, imm);
     tcg_out_or_reg(s, bits, reg_dest, reg_in, TCG_TMP_REG);
 }
 
@@ -1004,16 +1058,10 @@ static inline void tcg_out_xor_reg(TCGContext *s, int bits, int reg_dest, int re
 
 static inline void tcg_out_xor_imm(TCGContext *s, int bits, int reg_dest, int reg_in, tcg_target_long imm)
 {
-    switch(bits) {
-        case 32:
-            tcg_out_movi32(s, TCG_TMP_REG, imm);
-            break;
-        case 64:
-            tcg_out_movi64(s, TCG_TMP_REG, imm);
-            break;
-        default:
-            tcg_abortf("xor_imm for %i bits not implemented", bits);
+    if(tcg_out_logical_imm(s, bits, 0x52000000, reg_dest, reg_in, imm)) {
+        return;
     }
+    tcg_out_movi_bits(s, bits, TCG_TMP_REG, imm);
     tcg_out_xor_reg(s, bits, reg_dest, reg_in, TCG_TMP_REG);
 }
 
