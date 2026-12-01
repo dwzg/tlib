@@ -335,6 +335,12 @@ static inline void tcg_out_calli(TCGContext *s, tcg_target_ulong addr)
     } else {
         target = addr;
     }
+    tcg_target_long offset = (uint8_t *)target - (uint8_t *)rw_ptr_to_rx(s->code_ptr);
+    if(offset >= -(1 << 27) && offset < (1 << 27)) {
+        //  Close enough for a direct call
+        tcg_out_bl(s, offset);
+        return;
+    }
     tcg_out_movi(s, TCG_TYPE_PTR, TCG_TMP_REG, target);
     tcg_out_blr(s, TCG_TMP_REG);
 }
