@@ -256,9 +256,23 @@ void helper_raise_illegal_instruction(CPUState *env);
 int cpu_handle_mmu_fault(CPUState *cpu, target_ulong address, int rw, int mmu_idx, int access_width, int no_page_fault,
                          target_phys_addr_t *paddr);
 
+//  The MMU modes are the privilege levels, except for the one of the reserved level 2: it is used for supervisor mode
+//  while SUM is set. Operating systems set and clear this bit around every access to user memory, and with a TLB for
+//  each state of the bit these changes don't require a flush of the TLB.
+#define MMU_SUPERVISOR_SUM_IDX PRV_H
+
 static inline int cpu_mmu_index(CPUState *env)
 {
+    if(env->priv == PRV_S && (env->mstatus & MSTATUS_SUM)) {
+        return MMU_SUPERVISOR_SUM_IDX;
+    }
     return env->priv;
+}
+
+//  The privilege level that accesses in the given MMU mode are made with (before MPRV is taken into account)
+static inline int riscv_mmu_index_to_privilege(int mmu_idx)
+{
+    return mmu_idx == MMU_SUPERVISOR_SUM_IDX ? PRV_S : mmu_idx;
 }
 
 int riscv_cpu_hw_interrupts_pending(CPUState *env);
