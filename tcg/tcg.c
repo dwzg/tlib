@@ -1342,7 +1342,10 @@ static void save_globals(TCGContext *s, TCGRegSet allocated_regs)
     int i;
 
     for(i = 0; i < s->nb_globals; i++) {
-        temp_save(s, i, allocated_regs);
+        //  This runs for every call and every guest memory access, and nearly all globals are in memory then already
+        if(s->temps[i].val_type != TEMP_VAL_MEM) {
+            temp_save(s, i, allocated_regs);
+        }
     }
 }
 
