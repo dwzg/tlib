@@ -1,6 +1,7 @@
 #include "def-helper.h"
 
-DEF_HELPER_1(prepare_block_for_execution, i32, ptr)
+DEF_HELPER_2(prepare_block_for_execution, i32, env, ptr)
+DEF_HELPER_2(prepare_block_for_execution_and_declare, i32, env, ptr)
 DEF_HELPER_0(block_begin_event, i32)
 DEF_HELPER_2(block_finished_event, void, tl, i32)
 DEF_HELPER_1(try_exit_cpu_loop, void, env)
