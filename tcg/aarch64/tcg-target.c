@@ -621,10 +621,41 @@ static inline void tcg_out_cmpi(TCGContext *s, int bits, int reg, tcg_target_lon
     tcg_out_cmp(s, bits, reg, TCG_TMP_REG);
 }
 
+//  Loads a 64-bit immediate using as few instructions as possible: a MOVZ or MOVN that sets
+//  one 16-bit chunk and fills the rest with zeros or ones, followed by a MOVK for every other chunk that differs.
+//  Use `tcg_out_movi64` instead if the length of the generated code must not depend on the value.
 static inline void tcg_out_movi(TCGContext *s, TCGType type, TCGReg ret, tcg_target_long arg)
 {
-    //  TODO: Optimize this in case the immidiate fits in less than 64-bits
-    tcg_out_movi64(s, ret, arg);
+    uint64_t imm = (uint64_t)arg;
+    int zero_chunks = 0;
+    int ones_chunks = 0;
+    for(int i = 0; i < 4; i++) {
+        uint16_t chunk = imm >> (16 * i);
+        zero_chunks += (chunk == 0x0000);
+        ones_chunks += (chunk == 0xffff);
+    }
+
+    bool use_movn = ones_chunks > zero_chunks;
+    uint16_t filler = use_movn ? 0xffff : 0x0000;
+    bool first = true;
+    for(int i = 0; i < 4; i++) {
+        uint16_t chunk = imm >> (16 * i);
+        if(chunk == filler) {
+            continue;
+        }
+        if(!first) {
+            tcg_out32(s, 0xf2800000 | (i << 21) | (chunk << 5) | (ret << 0));  //  MOVK
+        } else if(use_movn) {
+            tcg_out32(s, 0x92800000 | (i << 21) | ((uint16_t)~chunk << 5) | (ret << 0));  //  MOVN
+        } else {
+            tcg_out32(s, 0xd2800000 | (i << 21) | (chunk << 5) | (ret << 0));  //  MOVZ
+        }
+        first = false;
+    }
+    if(first) {
+        //  All chunks are equal to the filler: the value is 0 or -1
+        tcg_out32(s, (use_movn ? 0x92800000 : 0xd2800000) | (ret << 0));
+    }
 }
 
 //  Helper function to emit SUB, with immediate
