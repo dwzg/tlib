@@ -506,23 +506,64 @@ static inline void tcg_out_ld_reg_offset(TCGContext *s, int bits, bool sign_exte
     }
 }
 
+//  Emits a load or a store of `bits` bits at reg_base + offset with the offset encoded in the instruction.
+//  Returns false without emitting anything if the offset can't be encoded.
+static inline bool tcg_out_ldst_imm_offset(TCGContext *s, int bits, bool is_load, int reg, int reg_base, tcg_target_long offset)
+{
+    uint32_t size;
+    switch(bits) {
+        case 8:
+            size = 0;
+            break;
+        case 16:
+            size = 1;
+            break;
+        case 32:
+            size = 2;
+            break;
+        case 64:
+            size = 3;
+            break;
+        default:
+            return false;
+    }
+    uint32_t insn = (size << 30) | (is_load << 22) | (reg_base << 5) | (reg << 0);
+
+    if(offset >= 0 && (offset & ((1 << size) - 1)) == 0 && (offset >> size) <= 0xfff) {
+        //  LDR/STR (unsigned offset): 12 bits, scaled by the size of the access
+        tcg_out32(s, 0x39000000 | insn | ((offset >> size) << 10));
+        return true;
+    }
+    if(offset >= -256 && offset <= 255) {
+        //  LDUR/STUR: 9 bits, signed, not scaled
+        tcg_out32(s, 0x38000000 | insn | ((offset & 0x1ff) << 12));
+        return true;
+    }
+    return false;
+}
+
 static inline void tcg_out_ld_offset(TCGContext *s, int bits, bool sign_extend, int reg_dest, int reg_base,
                                      tcg_target_long offset)
 {
-    tcg_out_movi64(s, TCG_TMP_REG, offset);
+    if(tcg_out_ldst_imm_offset(s, bits, true, reg_dest, reg_base, offset)) {
+        if(sign_extend) {
+            tcg_out_sign_extend(s, bits, reg_dest, reg_dest);
+        }
+        return;
+    }
+    tcg_out_movi(s, TCG_TYPE_I64, TCG_TMP_REG, offset);
     tcg_out_ld_reg_offset(s, bits, sign_extend, reg_dest, reg_base, TCG_TMP_REG);
 }
 
 //  Read a specified TCGType from base + offset into dest
 static inline void tcg_out_ld(TCGContext *s, TCGType type, TCGReg dest, TCGReg base, tcg_target_long offset)
 {
-    tcg_out_movi64(s, TCG_TMP_REG, offset);
     switch(type) {
         case TCG_TYPE_I32:
-            tcg_out_ld_reg_offset(s, 32, false, dest, base, TCG_TMP_REG);
+            tcg_out_ld_offset(s, 32, false, dest, base, offset);
             break;
         case TCG_TYPE_I64:
-            tcg_out_ld_reg_offset(s, 64, false, dest, base, TCG_TMP_REG);
+            tcg_out_ld_offset(s, 64, false, dest, base, offset);
             break;
         default:
             tcg_abortf("tcg_out_ld called for unsupported TCGType %i", type);
@@ -555,23 +596,22 @@ static inline void tcg_out_st_reg_offset(TCGContext *s, int bits, int reg_src, i
 
 static inline void tcg_out_st_offset(TCGContext *s, int bits, int reg_src, int reg_base, tcg_target_long offset)
 {
-    tcg_out_movi64(s, TCG_TMP_REG, offset);
+    if(tcg_out_ldst_imm_offset(s, bits, false, reg_src, reg_base, offset)) {
+        return;
+    }
+    tcg_out_movi(s, TCG_TYPE_I64, TCG_TMP_REG, offset);
     tcg_out_st_reg_offset(s, bits, reg_src, reg_base, TCG_TMP_REG);
 }
 
 static inline void tcg_out_st(TCGContext *s, TCGType type, TCGReg arg, TCGReg arg1, tcg_target_long offset)
 {
     //  Write the content of arg to the address in arg1 + offset
-    //  For offsets that fit in 9-bits this could be one instruction, future optimization work
-
-    //  Move offset into designated tmp reg
-    tcg_out_movi64(s, TCG_TMP_REG, offset);
     switch(type) {
         case TCG_TYPE_I32:
-            tcg_out_st_reg_offset(s, 32, arg, arg1, TCG_TMP_REG);
+            tcg_out_st_offset(s, 32, arg, arg1, offset);
             break;
         case TCG_TYPE_I64:
-            tcg_out_st_reg_offset(s, 64, arg, arg1, TCG_TMP_REG);
+            tcg_out_st_offset(s, 64, arg, arg1, offset);
             break;
         default:
             tcg_abortf("tcg_out_st called for unsupported TCGType %i", type);
