@@ -726,6 +726,21 @@ TranslationBlock *tb_gen_code(CPUState *env, target_ulong pc, target_ulong cs_ba
     return tb;
 }
 
+//  Returns the physical page `addr` is mapped to if there is a TLB entry for writing to it, -1 otherwise.
+static inline tb_page_addr_t get_page_addr_from_write_tlb(CPUState *env, target_ulong addr)
+{
+    int mmu_idx = cpu_mmu_index(env);
+    int page_index = (addr >> TARGET_PAGE_BITS) & (CPU_TLB_SIZE - 1);
+    target_ulong page_addr = addr & TARGET_PAGE_MASK;
+    target_ulong addr_write = env->tlb_table[mmu_idx][page_index].addr_write;
+
+    if(addr_write == -1 || (addr_write & (TARGET_PAGE_MASK | TLB_INVALID_MASK)) != page_addr) {
+        return -1;
+    }
+    //  See `get_page_addr_code`: the iotlb entry contains the physical page offset for RAM and MMIO.
+    return (page_addr + env->iotlb[mmu_idx][page_index]) & TARGET_PAGE_MASK;
+}
+
 void helper_mark_tbs_as_dirty(CPUState *env, target_ulong pc, uint32_t access_width, uint32_t broadcast)
 {
     int n;
@@ -746,9 +761,14 @@ void helper_mark_tbs_as_dirty(CPUState *env, target_ulong pc, uint32_t access_wi
             //  we are not on the same mem page, the mapping just does not exist
             return;
         }
-        //  Find the page using the platform specific mapping function
-        //  This is way slower, but it should be used only if the same page is being executed
-        phys_page = cpu_get_phys_page_debug(cpu, pc);
+        //  The store that brought us here has usually left a TLB entry for writing to this page,
+        //  which gives the physical page without translating the address again.
+        phys_page = get_page_addr_from_write_tlb(cpu, pc);
+        if(phys_page == -1) {
+            //  Find the page using the platform specific mapping function
+            //  This is way slower, but it should be used only if the same page is being executed
+            phys_page = cpu_get_phys_page_debug(cpu, pc);
+        }
         if(phys_page == -1 || !(p = page_find(phys_page >> TARGET_PAGE_BITS))) {
             return;
         }
