@@ -52,40 +52,66 @@ void HELPER(invalidate_dirty_addresses_shared)(CPUState *env)
     }
 }
 
+//  The uncommon cases of `prepare_block_for_execution`, kept out of it so that it doesn't need a stack frame
+static uint32_t __attribute__((noinline)) prepare_block_for_execution_slow_path(CPUState *env, TranslationBlock *tb,
+                                                                                uint32_t instructions_left)
+{
+    if(instructions_left == 0) {
+        //  setting `tb_restart_request` to 1 will stop executing this block at the end of the header
+        env->tb_restart_request = 1;
+    } else if(tb->icount > instructions_left) {
+        //  this block is too long, remove it from the jump cache,
+        //  jump back to the main loop and find short enough in phys cache
+        tb_jmp_cache_remove(tb);
+        env->tb_restart_request = 1;
+    } else if(tb->dirty_flag) {
+        //  invalidate this block and jump back to the main loop
+        tb_phys_invalidate(tb, -1);
+        env->tb_restart_request = 1;
+    }
+    return env->tb_restart_request;
+}
+
 //  verify if there are instructions left to execute, update instructions count
 //  and trim the block and exit to the main loop if necessary
-uint32_t HELPER(prepare_block_for_execution)(void *tb)
+static inline uint32_t prepare_block_for_execution(CPUState *env, TranslationBlock *tb, bool declare_instructions_count)
 {
-    cpu->current_tb = (TranslationBlock *)tb;
+    env->current_tb = tb;
 
-    if(unlikely(cpu->exception_index >= 0)) {
+    if(unlikely(env->exception_index >= 0)) {
         //  Exit the current block if a exception is pending. This will be true if a block interrupt was requested
         //  at the end of the previous block, but couldn't be handled there. See `interrupt_current_translation_block`
         //  for reason why that could happen.
         return 1;
     }
 
-    if(cpu->exit_request != 0) {
-        return cpu->exit_request;
+    if(unlikely(env->exit_request != 0)) {
+        return env->exit_request;
     }
 
-    cpu_sync_instructions_count(cpu);
-    uint32_t instructions_left = cpu->instructions_count_limit - cpu->instructions_count_value;
+    cpu_sync_instructions_count(env);
+    uint32_t instructions_left = env->instructions_count_limit - env->instructions_count_value;
 
-    if(instructions_left == 0) {
-        //  setting `tb_restart_request` to 1 will stop executing this block at the end of the header
-        cpu->tb_restart_request = 1;
-    } else if(cpu->current_tb->icount > instructions_left) {
-        //  this block is too long, remove it from the jump cache,
-        //  jump back to the main loop and find short enough in phys cache
-        tb_jmp_cache_remove(cpu->current_tb);
-        cpu->tb_restart_request = 1;
-    } else if(cpu->current_tb->dirty_flag) {
-        //  invalidate this block and jump back to the main loop
-        tb_phys_invalidate(cpu->current_tb, -1);
-        cpu->tb_restart_request = 1;
+    if(unlikely(instructions_left == 0 || tb->icount > instructions_left || tb->dirty_flag)) {
+        return prepare_block_for_execution_slow_path(env, tb, instructions_left);
     }
-    return cpu->tb_restart_request;
+
+    uint32_t result = env->tb_restart_request;
+    if(declare_instructions_count && likely(result == 0)) {
+        env->instructions_count_declaration = tb->icount;
+    }
+    return result;
+}
+
+uint32_t HELPER(prepare_block_for_execution)(CPUState *env, void *tb)
+{
+    return prepare_block_for_execution(env, (TranslationBlock *)tb, false);
+}
+
+//  As above, and declares the instructions count of the block if it is going to be executed
+uint32_t HELPER(prepare_block_for_execution_and_declare)(CPUState *env, void *tb)
+{
+    return prepare_block_for_execution(env, (TranslationBlock *)tb, true);
 }
 
 uint32_t HELPER(block_begin_event)()
