@@ -1277,15 +1277,92 @@ static inline void tcg_out_atomic_fetch_and_add(TCGContext *s, int bits, int reg
     }
 }
 
+//  Emits the lookup of the guest address in reg_addr in the TLB of the given MMU mode, for an access of `bits` bits.
+//  `compare_offset` is the offset of the field of the TLB entry to compare with (addr_read or addr_write).
+//
+//  Afterwards R0 holds the guest address. On a hit R1 holds the addend that turns it into a host address.
+//  On a miss, which includes accesses that are not aligned, cross a page or need special handling (MMIO, pages with
+//  translated code, ...), the conditional branch at the returned position is taken; the caller sets its target.
+//  Clobbers R2 and the temporary register.
+static inline uint8_t *tcg_out_tlb_lookup(TCGContext *s, int bits, int reg_addr, int mem_index, int compare_offset)
+{
+    //  A 32-bit address is zero-extended, the upper half of the register it comes in isn't defined
+    tcg_out_mov(s, width_to_tcg_type(TARGET_LONG_BITS), TCG_REG_R0, reg_addr);
+
+    //  R1 = &env->tlb_table[mem_index][(address >> TARGET_PAGE_BITS) & (CPU_TLB_SIZE - 1)]
+    //  UBFX extracts the index, the offset of the table is added in two parts if it doesn't fit in a load instruction
+    tcg_out_bitfield_move(s, 64, false, TCG_REG_R1, TCG_REG_R0, TARGET_PAGE_BITS, TARGET_PAGE_BITS + CPU_TLB_BITS - 1);
+    tcg_out_add_shift_reg(s, 64, false, TCG_REG_R1, TCG_AREG0, TCG_REG_R1, SHIFT_LSL, CPU_TLB_ENTRY_BITS);
+    tcg_target_long table_offset = tlb_table_n_0[mem_index];
+    if((table_offset & ~0xfff) != 0) {
+        tcg_out_add_imm(s, 64, TCG_REG_R1, TCG_REG_R1, table_offset & ~0xfff);
+        table_offset &= 0xfff;
+    }
+
+    //  The entry matches if it holds the page of the address and none of its flag bits are set.
+    //  Accesses that aren't aligned have to miss too.
+    tcg_out_ld_offset(s, TARGET_LONG_BITS, false, TCG_REG_R2, TCG_REG_R1, table_offset + compare_offset);
+    if(bits < 64) {
+        //  Keeping the lowest bits of the address in the comparison does both at once
+        tcg_out_and_imm(s, TARGET_LONG_BITS, TCG_TMP_REG, TCG_REG_R0, TARGET_PAGE_MASK | ((bits / 8) - 1));
+        tcg_out_cmp(s, TARGET_LONG_BITS, TCG_TMP_REG, TCG_REG_R2);
+    } else {
+        //  That doesn't work for the three lowest bits: bit 2 of the entry is a flag (TLB_ONE_SHOT), so an address
+        //  with that bit set would match an entry with the flag set. Test the alignment on its own (TST) and
+        //  compare the page only if the address is aligned (CCMP), otherwise set the flags to 'not equal'.
+        tcg_out_and_imm(s, TARGET_LONG_BITS, TCG_TMP_REG, TCG_REG_R0, TARGET_PAGE_MASK);
+        if(!tcg_out_logical_imm(s, 32, 0x72000000, TCG_REG_RZR, TCG_REG_R0, 7)) {
+            tcg_abortf("tcg_out_tlb_lookup can't encode the alignment test");
+        }
+        tcg_out32(s,
+                  (TARGET_LONG_BITS == 64 ? 0xfa400000 : 0x7a400000) | (TCG_REG_R2 << 16) | (COND_EQ << 12) | (TCG_TMP_REG << 5));
+    }
+
+    //  Loading the addend doesn't change the flags
+    tcg_out_ld_offset(s, 64, false, TCG_REG_R1, TCG_REG_R1, table_offset + tlb_entry_addend);
+
+    uint8_t *miss_branch = s->code_ptr;
+    tcg_out_b_cond(s, TCG_COND_NE, 0);
+    return miss_branch;
+}
+
+//  Without the hash table of stores, the store helper is what cancels the reservations that other cores hold on the
+//  address, so with several cores every store has to call it
+static inline bool tcg_qemu_st_uses_tlb(TCGContext *s)
+{
+    return s->use_tlb && !(s->stores_cancel_reservations && tcg_context_are_multiple_cpus_registered());
+}
+
 //  qemu_st/ld loads and stores to and from GUEST addresses, not host ones
 static inline void tcg_out_qemu_st(TCGContext *s, int bits, int reg_data, int reg_addr, int mem_index)
 {
     //  Store #bits number of bits from reg_data into the guest address in reg_addr
     //
     //  Clobbers R0, R1, and R2 since we need extra scratch registers
+    uint8_t *done_branch = NULL;
 
-    //  Put the address in r0, data in R1, and mem_index in R2
-    tcg_out_mov(s, TCG_TYPE_I64, TCG_REG_R0, reg_addr);
+    if(likely(tcg_qemu_st_uses_tlb(s))) {
+        uint8_t *miss_branch = tcg_out_tlb_lookup(s, bits, reg_addr, mem_index, tlb_entry_addr_write);
+
+        //  TLB hit: store to the host address
+        int reg_value = reg_data;
+#ifdef TARGET_WORDS_BIGENDIAN
+        if(bits > 8) {
+            reg_value = TCG_REG_R2;
+            tcg_out_bswap(s, bits, reg_value, reg_data);
+        }
+#endif
+        tcg_out_st_reg_offset(s, bits, reg_value, TCG_REG_R0, TCG_REG_R1);
+        done_branch = s->code_ptr;
+        tcg_out_b(s, 0);
+
+        //  TLB miss: call the helper, the address is in R0 already
+        reloc_condbr_19(miss_branch, (tcg_target_long)s->code_ptr, COND_NE);
+    } else {
+        tcg_out_mov(s, TCG_TYPE_I64, TCG_REG_R0, reg_addr);
+    }
+
+    //  The address is in R0, put the data in R1 and mem_index in R2
     tcg_out_sign_extend(s, bits, TCG_REG_R1, reg_data);
     tcg_out_movi(s, TCG_TYPE_I64, TCG_REG_R2, mem_index);
 
@@ -1306,6 +1383,10 @@ static inline void tcg_out_qemu_st(TCGContext *s, int bits, int reg_data, int re
         default:
             tcg_abortf("tcg_out_qemu_st called with incorrect #%i bits as argument", bits);
     }
+
+    if(done_branch != NULL) {
+        reloc_jump26(done_branch, (tcg_target_long)s->code_ptr);
+    }
     //  Emit a memory barrier to make sure the store is observable on other cores before continueing
     //  Needed to make sure atomic instructions using this works correctly
     //  ST-LD barrier because we only need the store to be visible to future loads
@@ -1314,8 +1395,32 @@ static inline void tcg_out_qemu_st(TCGContext *s, int bits, int reg_data, int re
 
 static inline void tcg_out_qemu_ld(TCGContext *s, int bits, bool sign_extend, int reg_data, int reg_addr, int mem_index)
 {
-    //  Put the address in r0, and mem_index in r1
-    tcg_out_mov(s, TCG_TYPE_I64, TCG_REG_R0, reg_addr);
+    //  Clobbers R0, R1, and R2 since we need extra scratch registers
+    uint8_t *done_branch = NULL;
+
+    if(likely(s->use_tlb)) {
+        uint8_t *miss_branch = tcg_out_tlb_lookup(s, bits, reg_addr, mem_index, tlb_entry_addr_read);
+
+        //  TLB hit: load from the host address
+        tcg_out_ld_reg_offset(s, bits, false, reg_data, TCG_REG_R0, TCG_REG_R1);
+#ifdef TARGET_WORDS_BIGENDIAN
+        if(bits > 8) {
+            tcg_out_bswap(s, bits, reg_data, reg_data);
+        }
+#endif
+        if(sign_extend) {
+            tcg_out_sign_extend(s, bits, reg_data, reg_data);
+        }
+        done_branch = s->code_ptr;
+        tcg_out_b(s, 0);
+
+        //  TLB miss: call the helper, the address is in R0 already
+        reloc_condbr_19(miss_branch, (tcg_target_long)s->code_ptr, COND_NE);
+    } else {
+        tcg_out_mov(s, TCG_TYPE_I64, TCG_REG_R0, reg_addr);
+    }
+
+    //  The address is in R0, put mem_index in R1
     tcg_out_movi(s, TCG_TYPE_I64, TCG_REG_R1, mem_index);
 
     switch(bits) {
@@ -1340,6 +1445,10 @@ static inline void tcg_out_qemu_ld(TCGContext *s, int bits, bool sign_extend, in
         tcg_out_sign_extend(s, bits, reg_data, TCG_REG_R0);
     } else {
         tcg_out_mov(s, TCG_TYPE_I64, reg_data, TCG_REG_R0);
+    }
+
+    if(done_branch != NULL) {
+        reloc_jump26(done_branch, (tcg_target_long)s->code_ptr);
     }
 }
 

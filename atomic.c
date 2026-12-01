@@ -167,6 +167,10 @@ int32_t register_in_atomic_memory_state(atomic_memory_state_t *sm, int32_t atomi
     }
 
     tcg_context_attach_number_of_registered_cpus(&sm->number_of_registered_cpus);
+#ifndef SUPPORTS_HST_ATOMICS
+    //  The old atomics implementation relies on stores registering the access to the address, see `__inner_st`
+    tcg_context_stores_cancel_reservations(1);
+#endif
     cpu->atomic_id = atomic_id != -1 ? atomic_id : sm->number_of_registered_cpus - 1;
     return cpu->atomic_id;
 }
