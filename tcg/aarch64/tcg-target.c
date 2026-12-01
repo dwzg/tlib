@@ -398,9 +398,24 @@ static inline void tcg_out_movi64(TCGContext *s, int reg1, tcg_target_long imm)
 
 static inline void tcg_out_movi32(TCGContext *s, int reg1, tcg_target_long imm)
 {
-    tcg_out32(s, 0x52800000 | (SHIFT_0 << 21) | ((0xffff & imm) << 5) | (reg1 << 0));  //  MOVZ
-    imm = imm >> 16;
-    tcg_out32(s, 0x72800000 | (SHIFT_16 << 21) | ((0xffff & imm) << 5) | (reg1 << 0));  //  MOVK
+    //  Only the lower 32 bits are used, the upper ones are cleared
+    tcg_out_movi(s, TCG_TYPE_I32, reg1, (uint32_t)imm);
+}
+
+//  Loads the immediate operand of a `bits` wide instruction into reg
+static inline void tcg_out_movi_bits(TCGContext *s, int bits, int reg, tcg_target_long imm)
+{
+    switch(bits) {
+        case 32:
+            tcg_out_movi32(s, reg, imm);
+            break;
+        case 64:
+            tcg_out_movi(s, TCG_TYPE_I64, reg, imm);
+            break;
+        default:
+            tcg_abortf("tcg_out_movi_bits called with unsupported %i bits", bits);
+            break;
+    }
 }
 
 //  Emits a bitfield move (UBFM, or SBFM if sign_extend is set), which shifts by an immediate are aliases of
@@ -671,8 +686,47 @@ static inline void tcg_out_cmp(TCGContext *s, int bits, int reg1, int reg2)
     tcg_out_cmp_shift_reg(s, bits, reg1, reg2, SHIFT_LSL, 0);
 }
 
+//  Emits ADD or SUB (ADDS or SUBS if set_flags is set) with an immediate of 12 bits, optionally shifted left by 12 bits.
+//  A negative immediate is handled by emitting the opposite operation, which sets the same flags.
+//  Returns false without emitting anything if the immediate can't be encoded.
+static inline bool tcg_out_addsub_imm12(TCGContext *s, int bits, bool is_sub, bool set_flags, int reg_dest, int reg_in,
+                                        tcg_target_long imm)
+{
+    uint32_t insn;
+    switch(bits) {
+        case 32:
+            insn = 0x11000000;
+            imm = (int32_t)imm;
+            break;
+        case 64:
+            insn = 0x91000000;
+            break;
+        default:
+            return false;
+    }
+    if(imm < 0 && imm > -0x1000000) {
+        imm = -imm;
+        is_sub = !is_sub;
+    }
+    insn |= (is_sub << 30) | (set_flags << 29) | (reg_in << 5) | (reg_dest << 0);
+
+    if((imm & ~(tcg_target_long)0xfff) == 0) {
+        tcg_out32(s, insn | (imm << 10));
+        return true;
+    }
+    if((imm & ~(tcg_target_long)0xfff000) == 0) {
+        tcg_out32(s, insn | (1 << 22) | ((imm >> 12) << 10));
+        return true;
+    }
+    return false;
+}
+
 static inline void tcg_out_cmpi(TCGContext *s, int bits, int reg, tcg_target_long imm)
 {
+    //  CMP is SUBS with the zero register as the destination
+    if(tcg_out_addsub_imm12(s, bits, true, true, TCG_REG_RZR, reg, imm)) {
+        return;
+    }
     //  Mov immediate into a register
     tcg_out_movi(s, 0, TCG_TMP_REG, imm);
     tcg_out_cmp(s, bits, reg, TCG_TMP_REG);
@@ -767,32 +821,17 @@ static inline void tcg_out_add_reg(TCGContext *s, int bits, int reg_dest, int re
 
 static inline void tcg_out_add_imm(TCGContext *s, int bits, int reg_dest, int reg_in, tcg_target_long imm)
 {
-    switch(bits) {
-        case 32:
-            tcg_out_movi32(s, TCG_TMP_REG, imm);
-            break;
-        case 64:
-            tcg_out_movi64(s, TCG_TMP_REG, imm);
-            break;
-        default:
-            tcg_abortf("add_imm for %i bits not implemented", bits);
+    if(tcg_out_addsub_imm12(s, bits, false, false, reg_dest, reg_in, imm)) {
+        return;
     }
+    tcg_out_movi_bits(s, bits, TCG_TMP_REG, imm);
     tcg_out_add_reg(s, bits, reg_dest, reg_in, TCG_TMP_REG);
 }
 
 //  Add with carry with immediate
 static inline void tcg_out_addc_imm(TCGContext *s, int bits, int reg_dest, int reg_in, tcg_target_long imm)
 {
-    switch(bits) {
-        case 32:
-            tcg_out_movi32(s, TCG_TMP_REG, imm);
-            break;
-        case 64:
-            tcg_out_movi64(s, TCG_TMP_REG, imm);
-            break;
-        default:
-            tcg_abortf("addc_imm for %i bits not implemented", bits);
-    }
+    tcg_out_movi_bits(s, bits, TCG_TMP_REG, imm);
     tcg_out_addc_reg(s, bits, reg_dest, reg_in, TCG_TMP_REG);
 }
 
@@ -847,16 +886,10 @@ static inline void tcg_out_sub_reg(TCGContext *s, int bits, int reg_dest, int re
 
 static inline void tcg_out_sub_imm(TCGContext *s, int bits, int reg_dest, int reg_in, tcg_target_long imm)
 {
-    switch(bits) {
-        case 32:
-            tcg_out_movi32(s, TCG_TMP_REG, imm);
-            break;
-        case 64:
-            tcg_out_movi64(s, TCG_TMP_REG, imm);
-            break;
-        default:
-            tcg_abortf("sub_imm for %i bits not implemented", bits);
+    if(tcg_out_addsub_imm12(s, bits, true, false, reg_dest, reg_in, imm)) {
+        return;
     }
+    tcg_out_movi_bits(s, bits, TCG_TMP_REG, imm);
     tcg_out_sub_reg(s, bits, reg_dest, reg_in, TCG_TMP_REG);
 }
 
@@ -884,16 +917,7 @@ static inline void tcg_out_mul_reg(TCGContext *s, int bits, int reg_dest, int re
 
 static inline void tcg_out_mul_imm(TCGContext *s, int bits, int reg_dest, int reg_in, tcg_target_long imm)
 {
-    switch(bits) {
-        case 32:
-            tcg_out_movi32(s, TCG_TMP_REG, imm);
-            break;
-        case 64:
-            tcg_out_movi64(s, TCG_TMP_REG, imm);
-            break;
-        default:
-            tcg_abortf("mul_imm for %i bits not implemented", bits);
-    }
+    tcg_out_movi_bits(s, bits, TCG_TMP_REG, imm);
     tcg_out_mul_reg(s, bits, reg_dest, reg_in, TCG_TMP_REG);
 }
 
