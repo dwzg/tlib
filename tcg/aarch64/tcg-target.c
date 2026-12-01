@@ -1460,11 +1460,19 @@ static inline void tcg_out_op(TCGContext *s, TCGOpcode opc, const TCGArg *args, 
     //  args contains actual arguments, const_args holds flags indicating if the argument is a constant
     //  const_args[n] == true => args[n] is a constant, otherwise it is a register
     switch(opc) {
-        case INDEX_op_exit_tb:
+        case INDEX_op_exit_tb: {
             tcg_out_movi(s, TCG_TYPE_PTR, TCG_REG_R0, args[0]);  //  Put return value in output register
-            tcg_out_movi(s, TCG_TYPE_PTR, TCG_TMP_REG, (tcg_target_ulong)tb_ret_addr);
-            tcg_out_br(s, TCG_TMP_REG);
+            //  The epilogue is in the same buffer as the generated code, so a direct branch reaches it
+            //  unless the buffer has its maximum size
+            tcg_target_long offset = tb_ret_addr - (uint8_t *)rw_ptr_to_rx(s->code_ptr);
+            if(offset >= -(1 << 27) && offset < (1 << 27)) {
+                tcg_out_b(s, offset);
+            } else {
+                tcg_out_movi(s, TCG_TYPE_PTR, TCG_TMP_REG, (tcg_target_ulong)tb_ret_addr);
+                tcg_out_br(s, TCG_TMP_REG);
+            }
             break;
+        }
         case INDEX_op_goto_tb:
             if(s->tb_jmp_offset) {
                 //  Direct branches only support 26-bit offset
