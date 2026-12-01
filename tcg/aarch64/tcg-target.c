@@ -2040,12 +2040,18 @@ static void tcg_target_init(TCGContext *s)
     tcg_regset_set_reg(s->reserved_regs, TCG_REG_R18);         //  R18 is reserved for OS use on macOS
 
     tcg_add_target_add_op_defs(arm_op_defs);
-    //  temp_buf_offset is set by init_tcg(), here used to find the start of the tcg frame
-    tcg_set_frame(s, TCG_AREG0, temp_buf_offset, CPU_TEMP_BUF_NLONGS * sizeof(long));
+    //  Temporaries live on the stack, above the area for arguments of calls. The prologue makes room for both
+    tcg_set_frame(s, TCG_REG_CALL_STACK, TCG_STATIC_CALL_ARGS_SIZE, CPU_TEMP_BUF_NLONGS * sizeof(long));
 }
+
+//  Has to keep the stack aligned to 16 bytes, and fit in the 12-bit immediate of tcg_out_subi/tcg_out_addi
+#define TCG_FRAME_SIZE (TCG_STATIC_CALL_ARGS_SIZE + CPU_TEMP_BUF_NLONGS * sizeof(long))
+
+static_assert(TCG_FRAME_SIZE % 16 == 0 && TCG_FRAME_SIZE < (1 << 12), "TCG_FRAME_SIZE isn't a valid stack adjustment");
 
 static void tcg_target_qemu_prologue(TCGContext *s)
 {
+
     //  Prologue
 
     //  The ARMv8 calling conventions allow compilers to put temporary values
@@ -2063,6 +2069,8 @@ static void tcg_target_qemu_prologue(TCGContext *s)
     tcg_out_stp(s, TCG_REG_R25, TCG_REG_R26, TCG_REG_SP, 48);
     tcg_out_stp(s, TCG_REG_R27, TCG_REG_R28, TCG_REG_SP, 64);
     tcg_out_stp(s, TCG_REG_R29, TCG_REG_R30, TCG_REG_SP, 80);
+    //  Make space for arguments of calls and for the temporaries, see tcg_set_frame
+    tcg_out_subi(s, TCG_REG_SP, TCG_REG_SP, TCG_FRAME_SIZE);
 
     //  Branch to code
     tcg_out_mov(s, TCG_TYPE_PTR, TCG_AREG0, tcg_target_call_iarg_regs[0]);
@@ -2070,6 +2078,7 @@ static void tcg_target_qemu_prologue(TCGContext *s)
 
     //  Epilogue
     tb_ret_addr = rw_ptr_to_rx(s->code_ptr);
+    tcg_out_addi(s, TCG_REG_SP, TCG_REG_SP, TCG_FRAME_SIZE);
     //  Load all the registers we saved above to restore system state
     tcg_out_ldp(s, TCG_REG_R29, TCG_REG_R30, TCG_REG_SP, 80);
     tcg_out_ldp(s, TCG_REG_R27, TCG_REG_R28, TCG_REG_SP, 64);
