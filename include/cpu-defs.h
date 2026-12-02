@@ -126,7 +126,7 @@ typedef uint64_t target_ulong __attribute__((aligned(TARGET_LONG_ALIGNMENT)));
 typedef struct CPUTLBEntry {
     /* bit TARGET_LONG_BITS to TARGET_PAGE_BITS : virtual address
        bit TARGET_PAGE_BITS-1..4  : Nonzero for accesses that should not
-                                    go directly to ram.
+                                    go directly to ram (see the TLB_* flags).
        bit 3                      : indicates that the entry is invalid
        bit 2..0                   : zero
      */
