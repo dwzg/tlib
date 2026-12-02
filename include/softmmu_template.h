@@ -280,6 +280,9 @@ redo:
             do_unaligned_access(addr, READ_ACCESS_TYPE, mmu_idx, retaddr);
         }
 #endif
+        if(victim_tlb_hit(cpu, mmu_idx, index, offsetof(CPUTLBEntry, ADDR_READ), addr & TARGET_PAGE_MASK)) {
+            goto redo;
+        }
         if(!tlb_fill(cpu, addr, READ_ACCESS_TYPE, mmu_idx, retaddr, !!err, DATA_SIZE)) {
             goto redo;
         } else {
@@ -364,6 +367,9 @@ redo:
         }
     } else {
         /* the page is not in the TLB : fill it */
+        if(victim_tlb_hit(cpu, mmu_idx, index, offsetof(CPUTLBEntry, ADDR_READ), addr & TARGET_PAGE_MASK)) {
+            goto redo;
+        }
         if(!tlb_fill(cpu, addr, READ_ACCESS_TYPE, mmu_idx, retaddr, err == NULL ? 0 : 1, DATA_SIZE)) {
             goto redo;
         } else {
@@ -499,6 +505,9 @@ redo:
             do_unaligned_access(addr, 1, mmu_idx, retaddr);
         }
 #endif
+        if(victim_tlb_hit(cpu, mmu_idx, index, offsetof(CPUTLBEntry, addr_write), addr & TARGET_PAGE_MASK)) {
+            goto redo;
+        }
         tlb_fill(cpu, addr, 1, mmu_idx, retaddr, 0, DATA_SIZE);
         goto redo;
     }
@@ -563,6 +572,9 @@ redo:
         }
     } else {
         /* the page is not in the TLB : fill it */
+        if(victim_tlb_hit(cpu, mmu_idx, index, offsetof(CPUTLBEntry, addr_write), addr & TARGET_PAGE_MASK)) {
+            goto redo;
+        }
         tlb_fill(cpu, addr, 1, mmu_idx, retaddr, 0, DATA_SIZE);
         goto redo;
     }
