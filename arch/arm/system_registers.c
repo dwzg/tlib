@@ -183,6 +183,8 @@ static inline void set_c3(CPUState *env, uint64_t val)
         for(int index = 0; index < NB_MMU_MODES; index++) {
             if(mmu_index_to_mode(index).domains_set == other_set) {
                 memset(env->tlb_table[index], 0xFF, sizeof(env->tlb_table[index]));
+                memset(env->tlb_v_table[index], 0xFF, sizeof(env->tlb_v_table[index]));
+                env->vtlb_in_use[index] = false;
             }
         }
         /* The blocks in the jump cache were looked up with the rights of the entries flushed above */
