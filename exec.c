@@ -1469,6 +1469,8 @@ void tlb_flush(CPUState *env, int flush_global, bool from_generated_code)
     }
 
     memset(env->tlb_table, 0xFF, CPU_TLB_SIZE * NB_MMU_MODES * sizeof(CPUTLBEntry));
+    memset(env->tlb_v_table, 0xFF, CPU_VTLB_SIZE * NB_MMU_MODES * sizeof(CPUTLBEntry));
+    memset(env->vtlb_in_use, 0, sizeof(env->vtlb_in_use));
 
     memset(env->tb_jmp_cache, 0, TB_JMP_CACHE_SIZE * sizeof(void *));
 
@@ -1486,6 +1488,17 @@ static inline void tlb_flush_entry(CPUTLBEntry *tlb_entry, target_ulong addr)
     }
 }
 
+//  The victim TLB has no index: the page can be in any of its entries
+static inline void tlb_flush_victim_entries(CPUState *env, int mmu_idx, target_ulong addr)
+{
+    if(!env->vtlb_in_use[mmu_idx]) {
+        return;
+    }
+    for(int i = 0; i < CPU_VTLB_SIZE; i++) {
+        tlb_flush_entry(&env->tlb_v_table[mmu_idx][i], addr);
+    }
+}
+
 void tlb_flush_masked(CPUState *env, uint32_t mmu_indexes_mask)
 {
     /* must reset current TB so that interrupts cannot modify the
@@ -1495,6 +1508,8 @@ void tlb_flush_masked(CPUState *env, uint32_t mmu_indexes_mask)
     for(int mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx += 1) {
         if(extract32(mmu_indexes_mask, mmu_idx, 1)) {
             memset(&env->tlb_table[mmu_idx], 0xFF, CPU_TLB_SIZE * sizeof(CPUTLBEntry));
+            memset(&env->tlb_v_table[mmu_idx], 0xFF, CPU_VTLB_SIZE * sizeof(CPUTLBEntry));
+            env->vtlb_in_use[mmu_idx] = false;
         }
     }
 
@@ -1523,6 +1538,7 @@ void tlb_flush_page_masked(CPUState *env, target_ulong addr, uint32_t mmu_indexe
     for(mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx += 1) {
         if(extract32(mmu_indexes_mask, mmu_idx, 1)) {
             tlb_flush_entry(&env->tlb_table[mmu_idx][i], addr);
+            tlb_flush_victim_entries(env, mmu_idx, addr);
         }
     }
 
@@ -1626,6 +1642,9 @@ static inline void tlb_set_dirty(CPUState *env, target_ulong vaddr)
     i = (vaddr >> TARGET_PAGE_BITS) & (CPU_TLB_SIZE - 1);
     for(mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
         tlb_set_dirty1(&env->tlb_table[mmu_idx][i], vaddr);
+        for(int k = 0; k < CPU_VTLB_SIZE; k++) {
+            tlb_set_dirty1(&env->tlb_v_table[mmu_idx][k], vaddr);
+        }
     }
 }
 
@@ -1655,6 +1674,9 @@ static void tlb_protect_code(ram_addr_t ram_addr)
             /* we modify the TLB entries so that the dirty bit will be set again
             when accessing the range */
             tlb_reset_dirty_range(&cpu->tlb_table[mmu_idx][i], start1, TARGET_PAGE_SIZE);
+        }
+        for(i = 0; i < CPU_VTLB_SIZE; i++) {
+            tlb_reset_dirty_range(&cpu->tlb_v_table[mmu_idx][i], start1, TARGET_PAGE_SIZE);
         }
     }
 }
@@ -1708,6 +1730,60 @@ static inline int is_io_accessed(CPUState *env, target_ulong vaddr)
 /* Add a new TLB entry. At most one entry for a given virtual address
    is permitted. Only a single TARGET_PAGE_SIZE region is mapped, the
    supplied size is only used by tlb_flush_page.  */
+static inline bool tlb_address_is_valid(target_ulong tlb_addr)
+{
+    return (tlb_addr & TLB_INVALID_MASK) == 0;
+}
+
+//  True for a valid entry of a page other than `vaddr` that may be used for more than one access
+static inline bool tlb_entry_is_worth_keeping(const CPUTLBEntry *te, target_ulong vaddr)
+{
+    bool valid = false;
+    for(int i = 0; i < 3; i++) {
+        target_ulong tlb_addr = te->addrs[i];
+        if(!tlb_address_is_valid(tlb_addr)) {
+            continue;
+        }
+        if((tlb_addr & TLB_ONE_SHOT) || (tlb_addr & TARGET_PAGE_MASK) == vaddr) {
+            return false;
+        }
+        valid = true;
+    }
+    return valid;
+}
+
+/* Looks for the page in the victim TLB of the MMU mode. On a hit the entry is exchanged with the one at
+   `index` of the TLB, so that the access can be retried. `addr_offset` selects addr_read, addr_write or
+   addr_code of the entry: the page has to be valid for that kind of access. */
+bool victim_tlb_hit(CPUState *env, int mmu_idx, int index, size_t addr_offset, target_ulong page)
+{
+    if(!env->vtlb_in_use[mmu_idx]) {
+        return false;
+    }
+    for(int i = 0; i < CPU_VTLB_SIZE; i++) {
+        CPUTLBEntry *victim = &env->tlb_v_table[mmu_idx][i];
+        target_ulong tlb_addr = *(target_ulong *)((uintptr_t)victim + addr_offset);
+
+        if((tlb_addr & (TARGET_PAGE_MASK | TLB_INVALID_MASK)) == page) {
+            CPUTLBEntry *te = &env->tlb_table[mmu_idx][index];
+            CPUTLBEntry evicted = *te;
+            target_phys_addr_t evicted_iotlb = env->iotlb[mmu_idx][index];
+
+            *te = *victim;
+            env->iotlb[mmu_idx][index] = env->iotlb_v[mmu_idx][i];
+
+            if(tlb_entry_is_worth_keeping(&evicted, page)) {
+                *victim = evicted;
+                env->iotlb_v[mmu_idx][i] = evicted_iotlb;
+            } else {
+                *victim = s_cputlb_empty_entry;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 void tlb_set_page(CPUState *env, target_ulong vaddr, target_phys_addr_t paddr, int prot, int mmu_idx, target_ulong size)
 {
     PhysPageDesc *p;
@@ -1787,8 +1863,20 @@ void tlb_set_page(CPUState *env, target_ulong vaddr, target_phys_addr_t paddr, i
     }
 
     index = (vaddr >> TARGET_PAGE_BITS) & (CPU_TLB_SIZE - 1);
-    env->iotlb[mmu_idx][index] = iotlb - vaddr;
     te = &env->tlb_table[mmu_idx][index];
+
+    //  The victim TLB must not keep an older entry for this page
+    tlb_flush_victim_entries(env, mmu_idx, vaddr);
+    if(tlb_entry_is_worth_keeping(te, vaddr)) {
+        //  Another page is being evicted: keep its entry in the victim TLB, where the slow path
+        //  of the next access to it finds it without a new translation (see victim_tlb_hit)
+        unsigned int victim_index = env->vtlb_index[mmu_idx]++ % CPU_VTLB_SIZE;
+        env->tlb_v_table[mmu_idx][victim_index] = *te;
+        env->iotlb_v[mmu_idx][victim_index] = env->iotlb[mmu_idx][index];
+        env->vtlb_in_use[mmu_idx] = true;
+    }
+
+    env->iotlb[mmu_idx][index] = iotlb - vaddr;
     te->addend = addend - vaddr;
     if(prot & PAGE_READ) {
         te->addr_read = address;

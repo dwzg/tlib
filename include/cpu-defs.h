@@ -116,6 +116,8 @@ typedef uint64_t target_ulong __attribute__((aligned(TARGET_LONG_ALIGNMENT)));
 
 #define CPU_TLB_BITS 8
 #define CPU_TLB_SIZE (1 << CPU_TLB_BITS)
+/* Entries of the victim TLB: the entries most recently evicted from the TLB, per MMU mode */
+#define CPU_VTLB_SIZE 8
 
 #if HOST_LONG_BITS == 32 && TARGET_LONG_BITS == 32
 #define CPU_TLB_ENTRY_BITS 4
@@ -152,6 +154,14 @@ extern int CPUTLBEntry_wrong_size[sizeof(CPUTLBEntry) == (1 << CPU_TLB_ENTRY_BIT
     /* The meaning of the MMU modes is defined in the target code. */ \
     CPUTLBEntry tlb_table[NB_MMU_MODES][CPU_TLB_SIZE];                \
     target_phys_addr_t iotlb[NB_MMU_MODES][CPU_TLB_SIZE];             \
+    /* Entries evicted from tlb_table by another page with the same   \
+       index, see tlb_set_page and victim_tlb_hit. */                 \
+    CPUTLBEntry tlb_v_table[NB_MMU_MODES][CPU_VTLB_SIZE];             \
+    target_phys_addr_t iotlb_v[NB_MMU_MODES][CPU_VTLB_SIZE];          \
+    uint32_t vtlb_index[NB_MMU_MODES];                                \
+    /* False if the victim TLB of the mode has been empty since the   \
+       last flush, which saves looking through it. */                 \
+    bool vtlb_in_use[NB_MMU_MODES];                                   \
     target_ulong tlb_flush_addr;                                      \
     target_ulong tlb_flush_mask;
 
