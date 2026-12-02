@@ -637,8 +637,10 @@ uint64_t cpu_get_state_for_memory_transaction(CPUState *env, target_ulong addr, 
 
 /* Flags stored in the low bits of the TLB virtual address.  These are
    defined so that fast path ram access is all zeros.  */
-/* TLB entry should be recalculated before each use - e.g., it contains protected regions that needs to be checked */
-#define TLB_ONE_SHOT (1 << 2)
+/* TLB entry should be recalculated before each use - e.g., it contains protected regions that needs to be checked.
+   It can't be one of the three lowest bits: inline TLB lookups keep those bits of the address in the comparison
+   to make unaligned accesses miss, so an address with the bit set would match an entry with the flag set.  */
+#define TLB_ONE_SHOT (1 << 7)
 /* Zero if TLB entry is valid.  */
 #define TLB_INVALID_MASK (1 << 3)
 /* Set if TLB entry references a clean RAM page.  The iotlb entry will
