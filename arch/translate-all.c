@@ -52,14 +52,21 @@ static inline void gen_declare_instructions_count(TranslationBlock *tb)
 {
     //  Assumption: tb == cpu->current_tb when this block is executed
     //  This is ensured by the prepare_block_for_execution helper
+    //  and that the helper has left `instructions_count_declaration` at 0.
     TCGv_i32 declaration = tcg_temp_new_i32();
+    TCGv_i32 value = tcg_temp_new_i32();
     TCGv_ptr tb_pointer = tcg_const_ptr((tcg_target_long)tb);
 
     //  (uint32_t) cpu->instructions_count_declaration = tb->icount
+    //  (uint32_t) cpu->instructions_count_value += tb->icount
     tcg_gen_ld_i32(declaration, tb_pointer, offsetof(TranslationBlock, icount));
     tcg_gen_st_i32(declaration, cpu_env, offsetof(CPUState, instructions_count_declaration));
+    tcg_gen_ld_i32(value, cpu_env, offsetof(CPUState, instructions_count_value));
+    tcg_gen_add_i32(value, value, declaration);
+    tcg_gen_st_i32(value, cpu_env, offsetof(CPUState, instructions_count_value));
 
     tcg_temp_free_ptr(tb_pointer);
+    tcg_temp_free_i32(value);
     tcg_temp_free_i32(declaration);
 }
 
@@ -158,7 +165,7 @@ static inline void gen_block_footer(TranslationBlock *tb)
 
 static inline uint32_t get_max_tb_instruction_count(CPUState *env)
 {
-    uint32_t current_instructions_count_limit = env->instructions_count_limit - env->instructions_count_value;
+    uint32_t current_instructions_count_limit = env->instructions_count_limit - cpu_get_instructions_count(env);
     return maximum_block_size > current_instructions_count_limit ? current_instructions_count_limit : maximum_block_size;
 }
 
@@ -427,8 +434,8 @@ static inline int adjust_instructions_count(TranslationBlock *tb, bool include_l
     }
 
     if(executed_instructions != -1) {
-        cpu->instructions_count_value += executed_instructions;
-        cpu->instructions_count_total_value += executed_instructions;
+        //  of the block that was counted completely when it was entered, only this many instructions were executed
+        cpu->instructions_count_value += executed_instructions - cpu->instructions_count_declaration;
         cpu->instructions_count_declaration = 0;
     }
 
@@ -557,7 +564,7 @@ void generate_stack_announcement(TCGv pc, int type, bool clear_lsb)
 void tlib_announce_stack_change(target_ulong address, int change_type)
 {
 #ifdef SUPPORTS_GUEST_PROFILING
-    tlib_profiler_announce_stack_change(address, tlib_get_register_value(RA), cpu->instructions_count_total_value, change_type);
+    tlib_profiler_announce_stack_change(address, tlib_get_register_value(RA), cpu_get_total_instructions_count(cpu), change_type);
 #else
     tlib_abortf("This architecture does not support the profiler");
 #endif
@@ -575,7 +582,7 @@ void tlib_announce_context_change(target_ulong context_id)
 void tlib_announce_stack_pointer_change(target_ulong address, target_ulong old_stack_pointer, target_ulong stack_pointer)
 {
 #ifdef SUPPORTS_GUEST_PROFILING
-    tlib_profiler_announce_stack_pointer_change(address, old_stack_pointer, stack_pointer, cpu->instructions_count_total_value);
+    tlib_profiler_announce_stack_pointer_change(address, old_stack_pointer, stack_pointer, cpu_get_total_instructions_count(cpu));
 #else
     tlib_abortf("This architecture does not support the profiler");
 #endif

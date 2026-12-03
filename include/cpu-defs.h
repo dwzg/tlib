@@ -236,10 +236,17 @@ enum bus_fault_access_mode {
        number of instructions */                                               \
     /* the types of instructions_count_* need to match the TCG-generated       \
        accesses in `gen_update_instructions_count` in translate-all.c */       \
+    /* `instructions_count_value` is increased by the size of a block when     \
+       the block is entered; `instructions_count_declaration` is the part of   \
+       it that is not known to be executed yet (the size of the block that is  \
+       being executed, 0 outside of blocks). Use the functions in cpu-all.h    \
+       to read the number of executed instructions. */                         \
     uint32_t instructions_count_limit;                                         \
     uint32_t instructions_count_value;                                         \
     uint32_t instructions_count_declaration;                                   \
-    uint64_t instructions_count_total_value;                                   \
+    /* the total number of executed instructions, less those counted by        \
+       `instructions_count_value` */                                           \
+    uint64_t instructions_count_total_base;                                    \
     /* soft mmu support */                                                     \
     /* in order to avoid passing too many arguments to the MMIO                \
        helpers, we store some rarely used information in the CPU               \

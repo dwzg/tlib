@@ -303,11 +303,13 @@ void tlib_dispose()
 EXC_VOID_0(tlib_dispose)
 
 //  this function returns number of instructions executed since the previous call
-//  there is `cpu->instructions_count_total_value` that contains the cumulative value
+//  `cpu_get_total_instructions_count` gives the cumulative value
 uint64_t tlib_get_executed_instructions()
 {
-    uint64_t result = cpu->instructions_count_value;
-    cpu->instructions_count_value = 0;
+    uint64_t result = cpu_get_instructions_count(cpu);
+    //  what is left is the block that is being executed, if any
+    cpu->instructions_count_value -= result;
+    cpu->instructions_count_total_base += result;
     cpu->instructions_count_limit -= result;
     return result;
 }
@@ -316,7 +318,7 @@ EXC_INT_0(uint64_t, tlib_get_executed_instructions)
 
 uint64_t tlib_get_total_executed_instructions()
 {
-    return cpu->instructions_count_total_value;
+    return cpu_get_total_instructions_count(cpu);
 }
 
 EXC_INT_0(uint64_t, tlib_get_total_executed_instructions)
@@ -361,7 +363,7 @@ EXC_VOID_0(tlib_on_leaving_reset_state)
 
 int32_t tlib_execute(uint32_t max_insns)
 {
-    if(cpu->instructions_count_value != 0) {
+    if(cpu_get_instructions_count(cpu) != 0) {
         tlib_abortf("Tried to execute cpu without reading executed instructions count first.");
     }
     cpu->instructions_count_limit = max_insns;
@@ -374,6 +376,7 @@ int32_t tlib_execute(uint32_t max_insns)
         cpu_sync_instructions_count(cpu);
         local_counter += cpu->instructions_count_value;
         cpu->instructions_count_limit -= cpu->instructions_count_value;
+        cpu->instructions_count_total_base += cpu->instructions_count_value;
         cpu->instructions_count_value = 0;
 
         if(cpu->exit_request) {
@@ -386,6 +389,7 @@ int32_t tlib_execute(uint32_t max_insns)
     //  as this is might be accessed after calling `tlib_execute`
     //  to read the progress
     cpu->instructions_count_value = local_counter;
+    cpu->instructions_count_total_base -= local_counter;
 
     return result;
 }

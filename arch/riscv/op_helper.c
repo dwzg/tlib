@@ -154,7 +154,7 @@ static inline bool is_counter_csr(target_ulong csrno)
 
 static inline uint64_t cpu_riscv_read_instret(CPUState *env)
 {
-    uint64_t retval = env->instructions_count_total_value;
+    uint64_t retval = cpu_get_total_instructions_count(env);
     return retval;
 }
 
