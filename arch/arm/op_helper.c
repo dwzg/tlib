@@ -52,8 +52,7 @@ static void account_for_code_fetch_fault(CPUState *env)
 {
     cpu_sync_instructions_count(env);
     if(env->instructions_count_value < env->instructions_count_limit) {
-        env->instructions_count_value++;
-        env->instructions_count_total_value++;
+        cpu_add_instructions_count(env, 1);
     }
 }
 

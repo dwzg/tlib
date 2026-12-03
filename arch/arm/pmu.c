@@ -118,7 +118,7 @@ void set_c9_pmcntenset(struct CPUState *env, uint64_t val)
             pmu_counter *const counter = &env->pmu.counters[off];
 
             if(pmu_is_insns_or_cycles_counter(counter)) {
-                pmu_set_snapshot(counter, env->instructions_count_total_value);
+                pmu_set_snapshot(counter, cpu_get_total_instructions_count(env));
             }
             counter->enabled = true;
             if(unlikely(env->pmu.extra_logs_enabled)) {
@@ -129,7 +129,7 @@ void set_c9_pmcntenset(struct CPUState *env, uint64_t val)
 
     if(val & (1 << PMU_CYCLE_COUNTER_ID) && !env->pmu.cycle_counter.enabled) {
         env->pmu.cycle_counter.enabled = true;
-        pmu_set_snapshot(&env->pmu.cycle_counter, env->instructions_count_total_value);
+        pmu_set_snapshot(&env->pmu.cycle_counter, cpu_get_total_instructions_count(env));
         if(unlikely(env->pmu.extra_logs_enabled)) {
             tlib_printf(LOG_LEVEL_DEBUG, "Enabled PMU cycles counter");
         }
@@ -193,12 +193,12 @@ void pmu_recalculate_all_lazy(void)
 void pmu_take_all_snapshots(void)
 {
     if(env->pmu.cycle_counter.enabled) {
-        pmu_set_snapshot(&env->pmu.cycle_counter, env->instructions_count_total_value);
+        pmu_set_snapshot(&env->pmu.cycle_counter, cpu_get_total_instructions_count(env));
     }
 
     for(int i = 0; i < env->pmu.counters_number; ++i) {
         if(pmu_is_insns_or_cycles_counter(&env->pmu.counters[i]) && env->pmu.counters[i].enabled) {
-            pmu_set_snapshot(&env->pmu.counters[i], env->instructions_count_total_value);
+            pmu_set_snapshot(&env->pmu.counters[i], cpu_get_total_instructions_count(env));
         }
     }
 }
@@ -212,7 +212,7 @@ void set_c9_pmcr(struct CPUState *env, uint64_t val)
         }
         env->pmu.cycle_counter.val = 0;
         if(env->pmu.cycle_counter.enabled) {
-            pmu_set_snapshot(&env->pmu.cycle_counter, env->instructions_count_total_value);
+            pmu_set_snapshot(&env->pmu.cycle_counter, cpu_get_total_instructions_count(env));
         }
         pmu_update_cycles_instruction_limit(&env->pmu.cycle_counter);
     }
@@ -250,7 +250,7 @@ void set_c9_pmcr(struct CPUState *env, uint64_t val)
         for(int i = 0; i < env->pmu.counters_number; ++i) {
             env->pmu.counters[i].val = 0;
             if(pmu_is_insns_or_cycles_counter(&env->pmu.counters[i]) && env->pmu.counters[i].enabled) {
-                pmu_set_snapshot(&env->pmu.counters[i], env->instructions_count_total_value);
+                pmu_set_snapshot(&env->pmu.counters[i], cpu_get_total_instructions_count(env));
             }
         }
         //  Cycle counter might still be active - so it will dictate the new limit
@@ -420,7 +420,7 @@ void set_c9_pmxevtyper(struct CPUState *env, uint64_t val)
     selected_counter->measured_event_id = selected_event;
     if(pmu_is_insns_or_cycles_counter(selected_counter)) {
         if(selected_counter->enabled) {
-            pmu_set_snapshot(selected_counter, env->instructions_count_total_value);
+            pmu_set_snapshot(selected_counter, cpu_get_total_instructions_count(env));
         }
     } else {
         //  If we don't count cycles, the snapshot should be already reset
@@ -475,7 +475,7 @@ void set_c9_pmxevcntr(struct CPUState *env, uint64_t val)
 
     counter->val = val;
     if(pmu_is_insns_or_cycles_counter(counter) && counter->enabled) {
-        pmu_set_snapshot(counter, env->instructions_count_total_value);
+        pmu_set_snapshot(counter, cpu_get_total_instructions_count(env));
     }
     pmu_update_cycles_instruction_limit(counter);
 }
@@ -515,7 +515,7 @@ uint32_t pmu_get_insn_cycle_value(const pmu_counter *const counter)
         return counter->val;
     }
 
-    uint64_t value = counter->has_snapshot ? (env->instructions_count_total_value - counter->snapshot) : 0;
+    uint64_t value = counter->has_snapshot ? (cpu_get_total_instructions_count(env) - counter->snapshot) : 0;
     if(counter->measured_event_id == PMU_EVENT_CYCLES) {
         return counter->val + instructions_to_cycles(env, value + env->pmu.cycles_remainder) / env->pmu.cycles_divisor;
     }
@@ -604,7 +604,7 @@ void pmu_update_counter(CPUState *env, pmu_counter *const counter, uint64_t amou
             overflowed = true;
         }
         counter->val = pmu_get_insn_cycle_value(counter);
-        pmu_set_snapshot(counter, env->instructions_count_total_value);
+        pmu_set_snapshot(counter, cpu_get_total_instructions_count(env));
     } else {
         //  Overflow happened
         if(amount + (uint64_t)counter->val > UINT32_MAX) {

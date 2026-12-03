@@ -50,7 +50,7 @@ uint32_t tlib_set_available_els(bool el2_enabled, bool el3_enabled)
         SUCCESS = 3,
     };
 
-    if(cpu->instructions_count_total_value != 0) {
+    if(cpu_get_total_instructions_count(cpu) != 0) {
         return SIMULATION_ALREADY_STARTED;
     }
 

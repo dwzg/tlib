@@ -56,6 +56,8 @@ void HELPER(invalidate_dirty_addresses_shared)(CPUState *env)
 static uint32_t __attribute__((noinline)) prepare_block_for_execution_slow_path(CPUState *env, TranslationBlock *tb,
                                                                                 uint32_t instructions_left)
 {
+    //  the instructions of the previous block are executed, and this block is not entered (yet)
+    cpu_sync_instructions_count(env);
     if(instructions_left == 0) {
         //  setting `tb_restart_request` to 1 will stop executing this block at the end of the header
         env->tb_restart_request = 1;
@@ -89,18 +91,22 @@ static inline uint32_t prepare_block_for_execution(CPUState *env, TranslationBlo
         return env->exit_request;
     }
 
-    cpu_sync_instructions_count(env);
-    uint32_t instructions_left = env->instructions_count_limit - env->instructions_count_value;
+    //  `instructions_count_value` contains the previous block, which has been executed completely
+    uint32_t instructions_count = env->instructions_count_value;
+    uint32_t instructions_left = env->instructions_count_limit - instructions_count;
+    uint32_t icount = tb->icount;
 
-    if(unlikely(instructions_left == 0 || tb->icount > instructions_left || tb->dirty_flag)) {
+    if(unlikely(instructions_left == 0 || icount > instructions_left || tb->dirty_flag || env->tb_restart_request)) {
         return prepare_block_for_execution_slow_path(env, tb, instructions_left);
     }
 
-    uint32_t result = env->tb_restart_request;
-    if(declare_instructions_count && likely(result == 0)) {
-        env->instructions_count_declaration = tb->icount;
+    if(declare_instructions_count) {
+        env->instructions_count_value = instructions_count + icount;
+        env->instructions_count_declaration = icount;
+    } else {
+        cpu_sync_instructions_count(env);
     }
-    return result;
+    return 0;
 }
 
 uint32_t HELPER(prepare_block_for_execution)(CPUState *env, void *tb)

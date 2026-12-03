@@ -666,11 +666,30 @@ static inline uint64_t instructions_to_cycles(CPUState *env, uint64_t instructio
 void configure_read_caching(uint64_t address, uint64_t lower_address_count, uint64_t upper_address_count);
 void configure_write_caching(uint64_t address, uint64_t lower_address_count, uint64_t upper_address_count);
 
+//  The block that was entered last has been executed completely: its instructions,
+//  which were counted when it was entered, are no longer pending.
 static inline void cpu_sync_instructions_count(CPUState *cpu)
 {
-    cpu->instructions_count_value += cpu->instructions_count_declaration;
-    cpu->instructions_count_total_value += cpu->instructions_count_declaration;
     cpu->instructions_count_declaration = 0;
+}
+
+//  Instructions executed since the counter was read with `tlib_get_executed_instructions`,
+//  without the block that is being executed (unless the state was restored in the middle of it).
+static inline uint32_t cpu_get_instructions_count(CPUState *cpu)
+{
+    return cpu->instructions_count_value - cpu->instructions_count_declaration;
+}
+
+//  All instructions executed since reset, counted like `cpu_get_instructions_count`.
+static inline uint64_t cpu_get_total_instructions_count(CPUState *cpu)
+{
+    return cpu->instructions_count_total_base + cpu_get_instructions_count(cpu);
+}
+
+//  Counts instructions that were executed outside of the block accounting.
+static inline void cpu_add_instructions_count(CPUState *cpu, int32_t instructions)
+{
+    cpu->instructions_count_value += instructions;
 }
 
 static inline bool external_mmu_enabled(CPUState *env)
